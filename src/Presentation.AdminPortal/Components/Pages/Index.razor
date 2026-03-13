@@ -1,0 +1,517 @@
+@page "/search-index"
+@rendermode InteractiveServer
+@using EvaluatiesConnector.Application.Query.DiscoverEvaluaties
+@using EvaluatiesConnector.Application.Query.SearchDocuments
+@using EvaluatiesConnector.Domain.Domain
+@using System.Text.Json
+@inject DiscoverEvaluatiesExecutor DiscoverExecutor
+@inject SearchDocumentsExecutor SearchExecutor
+
+<PageTitle>Search Index</PageTitle>
+
+<MudText Typo="Typo.h4" Class="mb-4">Search Index</MudText>
+
+<MudGrid>
+    <!-- Left Panel: Evaluation Discovery (30%) -->
+    <MudItem xs="12" md="4">
+        <MudPaper Class="pa-4" Elevation="2">
+            <MudText Typo="Typo.h6" Class="mb-3">Discover Evaluations</MudText>
+            
+            <!-- Discovery Search Form -->
+            <MudTextField @bind-Value="_discoveryQuery"
+                         Label="Search query"
+                         Variant="Variant.Outlined"
+                         Immediate="false"
+                         OnKeyDown="HandleDiscoveryKeyDown"
+                         Class="mb-3" />
+            
+            <MudExpansionPanels Class="mb-3">
+                <MudExpansionPanel Text="Filters">
+                    <MudTextField @bind-Value="_discoveryYears"
+                                 Label="Years (e.g., 2020-2023, >2020)"
+                                 Variant="Variant.Outlined"
+                                 Class="mb-2" />
+                    
+                    <MudSelect @bind-Value="_discoveryMinistry"
+                              Label="Ministry"
+                              Variant="Variant.Outlined"
+                              Clearable="true"
+                              Class="mb-2">
+                        @foreach (Ministry ministry in Enum.GetValues(typeof(Ministry)))
+                        {
+                            <MudSelectItem Value="@((Ministry?)ministry)">@ministry.GetDisplayName()</MudSelectItem>
+                        }
+                    </MudSelect>
+                    
+                    <MudTextField @bind-Value="_discoveryOrganizations"
+                                 Label="Organizations (comma-separated)"
+                                 Variant="Variant.Outlined"
+                                 Class="mb-2" />
+                    
+                    <MudSelect @bind-SelectedValues="_discoveryTypes"
+                              Label="Document Types"
+                              Variant="Variant.Outlined"
+                              MultiSelection="true"
+                              Clearable="true"
+                              Class="mb-2">
+                        @foreach (DocumentType type in Enum.GetValues(typeof(DocumentType)))
+                        {
+                            <MudSelectItem Value="@type">@type</MudSelectItem>
+                        }
+                    </MudSelect>
+                    
+                    <MudSelect @bind-SelectedValues="_discoveryStatuses"
+                              Label="Status"
+                              Variant="Variant.Outlined"
+                              MultiSelection="true"
+                              Clearable="true">
+                        @foreach (DocumentStatus status in Enum.GetValues(typeof(DocumentStatus)))
+                        {
+                            <MudSelectItem Value="@status">@status</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudExpansionPanel>
+            </MudExpansionPanels>
+            
+            <MudButton Variant="Variant.Filled"
+                      Color="Color.Primary"
+                      FullWidth="true"
+                      OnClick="ExecuteDiscoveryAsync"
+                      Disabled="_isDiscoveryLoading">
+                @if (_isDiscoveryLoading)
+                {
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                    <MudText Class="ml-2">Searching...</MudText>
+                }
+                else
+                {
+                    <MudIcon Icon="@Icons.Material.Filled.Search" Class="mr-1" />
+                    <MudText>Search</MudText>
+                }
+            </MudButton>
+            
+            <!-- Discovery Results -->
+            @if (_discoveryError != null)
+            {
+                <MudAlert Severity="Severity.Error" Class="mt-3">@_discoveryError</MudAlert>
+            }
+            else if (_discoveryResult != null)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-4 mb-2">
+                    Found @_discoveryResult.TotalCount evaluations
+                </MudText>
+                
+                <div style="max-height: 600px; overflow-y: auto;">
+                    @foreach (var eval in _discoveryResult.Evaluaties)
+                    {
+                        <MudCard Class="mb-2 cursor-pointer" @onclick="() => SelectEvaluation(eval.Id)">
+                            <MudCardContent>
+                                <MudText Typo="Typo.body2" Style="font-weight: 500;">@eval.Title</MudText>
+                                <MudStack Row="true" Class="mt-1" Spacing="1">
+                                    @if (eval.CompletionYear.HasValue)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Default">@eval.CompletionYear</MudChip>
+                                    }
+                                    @if (!string.IsNullOrEmpty(eval.ResearchType))
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Info">@eval.ResearchType</MudChip>
+                                    }
+                                    @if (!string.IsNullOrEmpty(eval.Status))
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Success">@eval.Status</MudChip>
+                                    }
+                                </MudStack>
+                                @if (!string.IsNullOrEmpty(eval.Chapter))
+                                {
+                                    <MudText Typo="Typo.caption" Class="mt-1">@eval.Chapter</MudText>
+                                }
+                            </MudCardContent>
+                        </MudCard>
+                    }
+                </div>
+            }
+        </MudPaper>
+    </MudItem>
+    
+    <!-- Right Panel: Document Search (70%) -->
+    <MudItem xs="12" md="8">
+        <MudPaper Class="pa-4" Elevation="2">
+            <MudText Typo="Typo.h6" Class="mb-3">Search Documents</MudText>
+            
+            <!-- Document Search Form -->
+            <MudTextField @bind-Value="_searchQuery"
+                         Label="Search query"
+                         Variant="Variant.Outlined"
+                         Immediate="false"
+                         OnKeyDown="HandleSearchKeyDown"
+                         Class="mb-3" />
+            
+            <MudExpansionPanels Class="mb-3">
+                <MudExpansionPanel Text="Filters & Options">
+                    <MudNumericField @bind-Value="_topK"
+                                    Label="Max results"
+                                    Variant="Variant.Outlined"
+                                    Min="1"
+                                    Max="50"
+                                    Class="mb-2" />
+                    
+                    <MudTextField @bind-Value="_evaluationFilter"
+                                 Label="Evaluation IDs (comma-separated)"
+                                 Variant="Variant.Outlined"
+                                 Helpertext="Click evaluation cards on the left to auto-populate"
+                                 Class="mb-2" />
+                    
+                    <MudTextField @bind-Value="_searchYears"
+                                 Label="Years (e.g., 2020-2023, >2020)"
+                                 Variant="Variant.Outlined"
+                                 Class="mb-2" />
+                    
+                    <MudSelect @bind-Value="_searchMinistry"
+                              Label="Ministry"
+                              Variant="Variant.Outlined"
+                              Clearable="true"
+                              Class="mb-2">
+                        @foreach (Ministry ministry in Enum.GetValues(typeof(Ministry)))
+                        {
+                            <MudSelectItem Value="@((Ministry?)ministry)">@ministry.GetDisplayName()</MudSelectItem>
+                        }
+                    </MudSelect>
+                    
+                    <MudTextField @bind-Value="_searchOrganizations"
+                                 Label="Organizations (comma-separated)"
+                                 Variant="Variant.Outlined" />
+                </MudExpansionPanel>
+            </MudExpansionPanels>
+            
+            <MudButton Variant="Variant.Filled"
+                      Color="Color.Primary"
+                      FullWidth="true"
+                      OnClick="ExecuteDocumentSearchAsync"
+                      Disabled="_isSearchLoading">
+                @if (_isSearchLoading)
+                {
+                    <MudProgressCircular Size="Size.Small" Indeterminate="true" />
+                    <MudText Class="ml-2">Searching...</MudText>
+                }
+                else
+                {
+                    <MudIcon Icon="@Icons.Material.Filled.Search" Class="mr-1" />
+                    <MudText>Search</MudText>
+                }
+            </MudButton>
+            
+            <!-- Document Search Results -->
+            @if (_searchError != null)
+            {
+                <MudAlert Severity="Severity.Error" Class="mt-3">@_searchError</MudAlert>
+            }
+            else if (_searchResult != null)
+            {
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mt-4 mb-2">
+                    <MudText Typo="Typo.subtitle2">
+                        Found @_searchResult.TotalResults results
+                    </MudText>
+                    <MudButton Variant="Variant.Outlined"
+                              Size="Size.Small"
+                              StartIcon="@Icons.Material.Filled.Code"
+                              OnClick="() => _showRawJson = !_showRawJson">
+                        @(_showRawJson ? "Hide" : "Show") Raw JSON
+                    </MudButton>
+                </MudStack>
+                
+                @if (_showRawJson)
+                {
+                    <MudPaper Class="pa-3 mb-3" Style="max-height: 400px; overflow: auto; background-color: #1e1e1e;">
+                        <pre style="color: #d4d4d4; margin: 0; font-family: 'Courier New', monospace; font-size: 12px;">@_searchResultJson</pre>
+                    </MudPaper>
+                }
+                
+                <div style="max-height: 800px; overflow-y: auto;">
+                    @foreach (var doc in _searchResult.Results)
+                    {
+                        <MudCard Class="mb-3">
+                            <MudCardHeader>
+                                <CardHeaderContent>
+                                    <MudText Typo="Typo.body1" Style="font-weight: 500;">@doc.EvaluationTitle</MudText>
+                                    <MudText Typo="Typo.body2" Color="Color.Secondary">@doc.ArtifactName</MudText>
+                                </CardHeaderContent>
+                                <CardHeaderActions>
+                                    <MudIconButton Icon="@Icons.Material.Filled.OpenInNew"
+                                                  Color="Color.Primary"
+                                                  Size="Size.Small"
+                                                  Href="@doc.ArtifactUrl"
+                                                  Target="_blank" />
+                                </CardHeaderActions>
+                            </MudCardHeader>
+                            <MudCardContent>
+                                <MudText Typo="Typo.body2" Class="mb-2">
+                                    @(doc.Content.Length > 300 ? doc.Content.Substring(0, 300) + "..." : doc.Content)
+                                </MudText>
+                                
+                                <MudStack Row="true" Spacing="1" Class="mb-2">
+                                    @if (!string.IsNullOrEmpty(doc.Chapter))
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Icon="@Icons.Material.Filled.Folder">@doc.Chapter</MudChip>
+                                    }
+                                    @if (!string.IsNullOrEmpty(doc.PageRange))
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Icon="@Icons.Material.Filled.Article">Pages: @doc.PageRange</MudChip>
+                                    }
+                                    @if (doc.RerankerScore.HasValue)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Icon="@Icons.Material.Filled.Star">Score: @doc.RerankerScore.Value.ToString("F3")</MudChip>
+                                    }
+                                </MudStack>
+                                
+                                @if (doc.Organizations.Any() || doc.Persons.Any() || doc.Locations.Any())
+                                {
+                                    <MudExpansionPanels>
+                                        <MudExpansionPanel Text="Entities & Raw Data">
+                                            @if (doc.Organizations.Any())
+                                            {
+                                                <MudText Typo="Typo.caption" Style="font-weight: 500;">Organizations:</MudText>
+                                                <MudText Typo="Typo.caption" Class="mb-2">@string.Join(", ", doc.Organizations)</MudText>
+                                            }
+                                            @if (doc.Persons.Any())
+                                            {
+                                                <MudText Typo="Typo.caption" Style="font-weight: 500;">Persons:</MudText>
+                                                <MudText Typo="Typo.caption" Class="mb-2">@string.Join(", ", doc.Persons)</MudText>
+                                            }
+                                            @if (doc.Locations.Any())
+                                            {
+                                                <MudText Typo="Typo.caption" Style="font-weight: 500;">Locations:</MudText>
+                                                <MudText Typo="Typo.caption" Class="mb-2">@string.Join(", ", doc.Locations)</MudText>
+                                            }
+                                            
+                                            <MudDivider Class="my-2" />
+                                            <MudText Typo="Typo.caption" Style="font-weight: 500;">Raw JSON:</MudText>
+                                            <MudPaper Class="pa-2 mt-1" Style="background-color: #1e1e1e; max-height: 300px; overflow: auto;">
+                                                <pre style="color: #d4d4d4; margin: 0; font-family: 'Courier New', monospace; font-size: 11px;">@JsonSerializer.Serialize(doc, new JsonSerializerOptions { WriteIndented = true })</pre>
+                                            </MudPaper>
+                                        </MudExpansionPanel>
+                                    </MudExpansionPanels>
+                                }
+                            </MudCardContent>
+                        </MudCard>
+                    }
+                </div>
+            }
+        </MudPaper>
+        
+        <!-- Search History -->
+        @if (_searchHistory.Any())
+        {
+            <MudPaper Class="pa-4 mt-3" Elevation="2">
+                <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mb-2">
+                    <MudText Typo="Typo.h6">Search History</MudText>
+                    <MudButton Variant="Variant.Text"
+                              Size="Size.Small"
+                              Color="Color.Error"
+                              StartIcon="@Icons.Material.Filled.Delete"
+                              OnClick="ClearSearchHistory">
+                        Clear All
+                    </MudButton>
+                </MudStack>
+                
+                <MudList T="string" Dense="true">
+                    @foreach (var item in _searchHistory.Take(10))
+                    {
+                        <MudListItem T="string">
+                            <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center">
+                                <div style="cursor: pointer;" @onclick="() => LoadSearchFromHistory(item)">
+                                    <MudText Typo="Typo.body2">@item.Query</MudText>
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary">
+                                        @item.Timestamp.ToString("g") - @item.ResultCount results
+                                    </MudText>
+                                </div>
+                                <MudIconButton Icon="@Icons.Material.Filled.Delete"
+                                              Size="Size.Small"
+                                              Color="Color.Error"
+                                              OnClick="() => RemoveSearchFromHistory(item)" />
+                            </MudStack>
+                        </MudListItem>
+                    }
+                </MudList>
+            </MudPaper>
+        }
+    </MudItem>
+</MudGrid>
+
+@code {
+    // Discovery state
+    private string _discoveryQuery = "";
+    private string _discoveryYears = "";
+    private Ministry? _discoveryMinistry;
+    private string _discoveryOrganizations = "";
+    private IEnumerable<DocumentType> _discoveryTypes = Array.Empty<DocumentType>();
+    private IEnumerable<DocumentStatus> _discoveryStatuses = Array.Empty<DocumentStatus>();
+    private bool _isDiscoveryLoading;
+    private string? _discoveryError;
+    private DiscoverEvaluatiesResult? _discoveryResult;
+    
+    // Document search state
+    private string _searchQuery = "";
+    private int _topK = 10;
+    private string _evaluationFilter = "";
+    private string _searchYears = "";
+    private Ministry? _searchMinistry;
+    private string _searchOrganizations = "";
+    private bool _isSearchLoading;
+    private string? _searchError;
+    private SearchDocumentsResult? _searchResult;
+    private string _searchResultJson = "";
+    private bool _showRawJson;
+    
+    // Search history
+    private List<SearchHistoryItem> _searchHistory = new();
+    
+    private async Task ExecuteDiscoveryAsync()
+    {
+        _isDiscoveryLoading = true;
+        _discoveryError = null;
+        _discoveryResult = null;
+        
+        try
+        {
+            var options = new DiscoverEvaluatiesOptions
+            {
+                Query = string.IsNullOrWhiteSpace(_discoveryQuery) ? null : _discoveryQuery,
+                Years = string.IsNullOrWhiteSpace(_discoveryYears) ? null : _discoveryYears,
+                Ministry = _discoveryMinistry,
+                Organizations = string.IsNullOrWhiteSpace(_discoveryOrganizations) 
+                    ? null 
+                    : _discoveryOrganizations.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+                Types = _discoveryTypes.Any() ? _discoveryTypes.ToArray() : null,
+                Statuses = _discoveryStatuses.Any() ? _discoveryStatuses.ToArray() : null
+            };
+            
+            _discoveryResult = await DiscoverExecutor.DiscoverAsync(options);
+            
+            if (!_discoveryResult.IsSuccess)
+            {
+                _discoveryError = _discoveryResult.ErrorMessage;
+            }
+        }
+        catch (Exception ex)
+        {
+            _discoveryError = $"Error: {ex.Message}";
+        }
+        finally
+        {
+            _isDiscoveryLoading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+    
+    private async Task ExecuteDocumentSearchAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_searchQuery))
+        {
+            _searchError = "Please enter a search query";
+            return;
+        }
+        
+        _isSearchLoading = true;
+        _searchError = null;
+        _searchResult = null;
+        _searchResultJson = "";
+        
+        try
+        {
+            var options = new SearchDocumentsOptions
+            {
+                EvaluationFilter = string.IsNullOrWhiteSpace(_evaluationFilter) ? null : _evaluationFilter,
+                Years = string.IsNullOrWhiteSpace(_searchYears) ? null : _searchYears,
+                Ministry = _searchMinistry,
+                Organizations = string.IsNullOrWhiteSpace(_searchOrganizations)
+                    ? null
+                    : _searchOrganizations.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            };
+            
+            _searchResult = await SearchExecutor.SearchAsync(_searchQuery, _topK, options);
+            _searchResultJson = JsonSerializer.Serialize(_searchResult, new JsonSerializerOptions { WriteIndented = true });
+            
+            // Add to search history
+            _searchHistory.Insert(0, new SearchHistoryItem
+            {
+                Query = _searchQuery,
+                Timestamp = DateTime.Now,
+                ResultCount = _searchResult.TotalResults,
+                Options = options,
+                TopK = _topK
+            });
+            
+            // Keep only last 50 items in history
+            if (_searchHistory.Count > 50)
+            {
+                _searchHistory = _searchHistory.Take(50).ToList();
+            }
+        }
+        catch (Exception ex)
+        {
+            _searchError = $"Error: {ex.Message}";
+        }
+        finally
+        {
+            _isSearchLoading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+    
+    private void SelectEvaluation(string evaluationId)
+    {
+        if (string.IsNullOrWhiteSpace(_evaluationFilter))
+        {
+            _evaluationFilter = evaluationId;
+        }
+        else if (!_evaluationFilter.Contains(evaluationId))
+        {
+            _evaluationFilter += $", {evaluationId}";
+        }
+    }
+    
+    private void HandleDiscoveryKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !_isDiscoveryLoading)
+        {
+            _ = ExecuteDiscoveryAsync();
+        }
+    }
+    
+    private void HandleSearchKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !_isSearchLoading)
+        {
+            _ = ExecuteDocumentSearchAsync();
+        }
+    }
+    
+    private void LoadSearchFromHistory(SearchHistoryItem item)
+    {
+        _searchQuery = item.Query;
+        _topK = item.TopK;
+        _evaluationFilter = item.Options.EvaluationFilter ?? "";
+        _searchYears = item.Options.Years ?? "";
+        _searchMinistry = item.Options.Ministry;
+        _searchOrganizations = item.Options.Organizations != null ? string.Join(", ", item.Options.Organizations) : "";
+    }
+    
+    private void RemoveSearchFromHistory(SearchHistoryItem item)
+    {
+        _searchHistory.Remove(item);
+    }
+    
+    private void ClearSearchHistory()
+    {
+        _searchHistory.Clear();
+    }
+    
+    private class SearchHistoryItem
+    {
+        public required string Query { get; set; }
+        public required DateTime Timestamp { get; set; }
+        public required int ResultCount { get; set; }
+        public required SearchDocumentsOptions Options { get; set; }
+        public required int TopK { get; set; }
+    }
+}

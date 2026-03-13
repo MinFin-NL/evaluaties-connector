@@ -1,0 +1,19 @@
+﻿<Router AppAssembly="typeof(Program).Assembly" NotFoundPage="typeof(Pages.NotFound)">
+    <Found Context="routeData">
+        @{
+            var isLoginPage = routeData.PageType == typeof(Pages.Login);
+        }
+        @if (isLoginPage)
+        {
+            <RouteView RouteData="routeData" DefaultLayout="typeof(Layout.EmptyLayout)" />
+            <FocusOnNavigate RouteData="routeData" Selector="h1" />
+        }
+        else
+        {
+            <AuthenticationGuard>
+                <RouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)" />
+                <FocusOnNavigate RouteData="routeData" Selector="h1" />
+            </AuthenticationGuard>
+        }
+    </Found>
+</Router>

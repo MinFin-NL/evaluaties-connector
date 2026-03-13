@@ -1,0 +1,230 @@
+@using EvaluatiesConnector.Presentation.AdminPortal.Services.LogCapture
+@using Microsoft.JSInterop
+@using MudBlazor
+@inject InMemoryLoggerProvider LogProvider
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div @ref="_containerElement" data-terminal-container style="@GetContainerStyle()">
+    <!-- Terminal Header -->
+    <div class="terminal-header">
+        <div class="terminal-title">
+            <MudIcon Icon="@Icons.Material.Filled.Terminal" Size="Size.Small" />
+            <span>Terminal Output</span>
+        </div>
+        <div class="terminal-actions">
+            <MudIconButton Icon="@Icons.Material.Filled.Delete"
+                           Size="Size.Small"
+                           Color="Color.Default"
+                           OnClick="ClearLogs"
+                           title="Clear logs" />
+            <MudIconButton Icon="@Icons.Material.Filled.UnfoldMore"
+                           Size="Size.Small"
+                           Color="Color.Default"
+                           OnClick="ExpandTerminal"
+                           Disabled="@(_terminalSize == TerminalSize.Expanded)"
+                           title="Expand" />
+            <MudIconButton Icon="@Icons.Material.Filled.UnfoldLess"
+                           Size="Size.Small"
+                           Color="Color.Default"
+                           OnClick="CollapseTerminal"
+                           Disabled="@(_terminalSize == TerminalSize.Collapsed)"
+                           title="Collapse" />
+        </div>
+    </div>
+
+    <!-- Terminal Content -->
+    @if (_terminalSize != TerminalSize.Collapsed)
+    {
+        <div @ref="_terminalElement" 
+             data-terminal 
+             style="height: calc(100% - 47px); overflow-y: auto; background-color: var(--mud-palette-background); padding: 12px; font-family: 'SF Mono', 'Menlo', 'Monaco', 'Consolas', monospace; font-size: 13px; line-height: 1.5;">
+            @if (_logs.Count == 0)
+            {
+                <div style="color: var(--mud-palette-text-disabled); font-style: italic;">No logs yet. System output will appear here.</div>
+            }
+            else
+            {
+                @foreach (var log in _logs)
+                {
+                    <div style="color: var(--mud-palette-text-primary); margin-bottom: 4px;">
+                        <span style="color: var(--mud-palette-text-secondary);">[@log.FormattedTimestamp]</span>
+                        <span style="color: @log.LevelColor; font-weight: 600;">[@log.Level]</span>
+                        <span style="color: var(--mud-palette-info);">[@log.Category.Split('.').Last()]</span>
+                        <span style="color: var(--mud-palette-text-primary);">@log.Message</span>
+                        @if (!string.IsNullOrEmpty(log.Exception))
+                        {
+                            <div style="color: var(--mud-palette-error); margin-left: 20px; margin-top: 2px; white-space: pre-wrap; font-size: 12px;">@log.Exception</div>
+                        }
+                    </div>
+                }
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private enum TerminalSize
+    {
+        Collapsed,
+        Normal,
+        Expanded
+    }
+
+    [Parameter] public bool DrawerOpen { get; set; } = true;
+    
+    private List<LogEntry> _logs = new();
+    private int _lastLogId = 0;
+    private bool _autoScroll = true;
+    private TerminalSize _terminalSize = TerminalSize.Normal;
+    private ElementReference _terminalElement;
+    private ElementReference _containerElement;
+    private PeriodicTimer? _pollingTimer;
+    private CancellationTokenSource? _cts;
+    
+    private const int DrawerWidth = 240;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _cts = new CancellationTokenSource();
+        _pollingTimer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        _ = RunPollingLoopAsync();
+    }
+
+    private async Task RunPollingLoopAsync()
+    {
+        try
+        {
+            while (await _pollingTimer!.WaitForNextTickAsync(_cts!.Token))
+            {
+                if (_terminalSize == TerminalSize.Collapsed) continue;
+
+                await InvokeAsync(async () =>
+                {
+                    UpdateLogs();
+                    StateHasChanged();
+                    
+                    if (_autoScroll && _logs.Any())
+                    {
+                        await ScrollToBottom();
+                    }
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected
+        }
+    }
+
+    private void UpdateLogs()
+    {
+        var newLogs = LogProvider.GetLogsSince(_lastLogId);
+        if (newLogs.Any())
+        {
+            _logs.AddRange(newLogs);
+            _lastLogId = newLogs.Last().Id;
+
+            if (_logs.Count > 1000)
+            {
+                _logs.RemoveRange(0, _logs.Count - 1000);
+            }
+        }
+    }
+
+    private async Task ScrollToBottom()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("eval", "var el = document.querySelector('[data-terminal]'); if (el) el.scrollTop = el.scrollHeight;");
+        }
+        catch { }
+    }
+
+    private void ClearLogs()
+    {
+        _logs.Clear();
+        _lastLogId = 0;
+        LogProvider.Clear();
+    }
+
+    private void ExpandTerminal()
+    {
+        _terminalSize = _terminalSize switch
+        {
+            TerminalSize.Collapsed => TerminalSize.Normal,
+            TerminalSize.Normal => TerminalSize.Expanded,
+            _ => _terminalSize
+        };
+    }
+
+    private void CollapseTerminal()
+    {
+        _terminalSize = _terminalSize switch
+        {
+            TerminalSize.Expanded => TerminalSize.Normal,
+            TerminalSize.Normal => TerminalSize.Collapsed,
+            _ => _terminalSize
+        };
+    }
+
+    private string GetContainerStyle()
+    {
+        var leftOffset = DrawerOpen ? "240px" : "0";
+        var heightValue = _terminalSize switch
+        {
+            TerminalSize.Collapsed => "41px",
+            TerminalSize.Normal => "33vh",
+            TerminalSize.Expanded => "66vh",
+            _ => "33vh"
+        };
+        
+        return $"position: fixed; bottom: 0; left: {leftOffset}; right: 0; height: {heightValue}; background: var(--mud-palette-surface); border-top: 1px solid var(--mud-palette-divider); z-index: 1000; transition: left 0.3s ease, height 0.2s ease; box-shadow: 0 -2px 8px rgba(0,0,0,0.3); display: flex; flex-direction: column; @media (max-width: 960px) {{ left: 0; }}";
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _pollingTimer?.Dispose();
+    }
+}
+
+<style>
+    .terminal-header {
+        height: 41px;
+        background: var(--mud-palette-surface);
+        border-bottom: 1px solid var(--mud-palette-divider);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0 12px;
+        flex-shrink: 0;
+    }
+
+    .terminal-title {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--mud-palette-text-primary);
+        font-size: 13px;
+        font-weight: 500;
+    }
+
+    .terminal-actions {
+        display: flex;
+        gap: 4px;
+    }
+
+        .terminal-actions .mud-icon-button {
+            color: var(--mud-palette-text-primary);
+        }
+
+        .terminal-actions .mud-icon-button:hover {
+            background-color: var(--mud-palette-action-default-hover);
+        }
+
+        .terminal-actions .mud-icon-button.mud-disabled {
+            color: var(--mud-palette-text-disabled);
+        }
+</style>

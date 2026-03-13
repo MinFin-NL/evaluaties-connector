@@ -1,0 +1,408 @@
+@page "/data"
+@using MudBlazor
+@using EvaluatiesConnector.Application.Observability.DataInspection
+@using EvaluatiesConnector.Application.Observability.DataInspection.Models
+@using Azure.Data.Tables
+@using Microsoft.JSInterop
+@rendermode InteractiveServer
+@inject DataInspectionService InspectionService
+@inject IJSRuntime JSRuntime
+@inject ILogger<Data> _logger
+@implements IAsyncDisposable
+
+<PageTitle>Data Inspection</PageTitle>
+
+<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+    <MudText Typo="Typo.h4">Data Inspection</MudText>
+    <MudButton Variant="Variant.Filled" 
+              Color="Color.Primary" 
+              StartIcon="@Icons.Material.Filled.Refresh"
+              OnClick="RefreshAll"
+              Disabled="_isLoading">
+        Refresh
+    </MudButton>
+</div>
+
+<MudTabs Elevation="2" Rounded="true" ApplyEffectsToContainer="true" PanelClass="pa-6">
+    <MudTabPanel Text="Table Storage" Icon="@Icons.Material.Filled.TableChart">
+        @if (_tableError != null)
+        {
+            <MudAlert Severity="Severity.Error" Class="mb-4">
+                <strong>Error loading tables:</strong> @_tableError
+            </MudAlert>
+        }
+        else if (_isLoadingTables)
+        {
+            <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="mb-4" />
+            <MudSkeleton SkeletonType="SkeletonType.Rectangle" Height="200px" />
+        }
+        else
+        {
+            <MudGrid Spacing="3">
+                <MudItem xs="12">
+                    <MudCard Elevation="2">
+                        <MudCardHeader>
+                            <CardHeaderContent>
+                                <MudText Typo="Typo.h6">Evaluation Metadata</MudText>
+                            </CardHeaderContent>
+                            <CardHeaderActions>
+                                <MudChip T="string" Size="Size.Small" Color="Color.Info">@(_tableInspection?.TotalStateEntities ?? 0) evaluations</MudChip>
+                            </CardHeaderActions>
+                        </MudCardHeader>
+                        <MudCardContent Style="max-height: 60vh; overflow-y: auto;">
+                            @if (_tableInspection == null || _tableInspection.TotalStateEntities == 0)
+                            {
+                                <MudText Typo="Typo.body2" Color="Color.Default">No metadata entries found</MudText>
+                            }
+                            else
+                            {
+                                <MudExpansionPanels Dense="true" Class="mb-2">
+                                    @foreach (var entity in _tableInspection.StateEntities.Take(_statePageSize))
+                                    {
+                                        <MudExpansionPanel>
+                                            <TitleContent>
+                                                <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+                                                    <MudText Typo="Typo.body2"><strong>@entity.PartitionKey</strong></MudText>
+                                                    <MudChip T="string" Size="Size.Small" Color="Color.Default">@(entity.Timestamp?.ToString("yyyy-MM-dd HH:mm") ?? "N/A")</MudChip>
+                                                </div>
+                                            </TitleContent>
+                                            <ChildContent>
+                                                <MudSimpleTable Dense="true" Hover="true" Style="margin: 8px 0;">
+                                                    <tbody>
+                                                        @foreach (var kvp in entity)
+                                                        {
+                                                            <tr>
+                                                                <td style="width: 200px; font-weight: 500;">@kvp.Key</td>
+                                                                <td style="font-family: monospace; font-size: 0.875rem;">@FormatValue(kvp.Value)</td>
+                                                            </tr>
+                                                        }
+                                                    </tbody>
+                                                </MudSimpleTable>
+                                            </ChildContent>
+                                        </MudExpansionPanel>
+                                    }
+                                </MudExpansionPanels>
+                                @if (_tableInspection.TotalStateEntities > _statePageSize)
+                                {
+                                    <MudButton Variant="Variant.Text" 
+                                              Color="Color.Primary" 
+                                              FullWidth="true"
+                                              OnClick="LoadMoreStates"
+                                              Class="mt-2">
+                                        Load More (@(_tableInspection.TotalStateEntities - _statePageSize) remaining)
+                                    </MudButton>
+                                }
+                            }
+                        </MudCardContent>
+                    </MudCard>
+                </MudItem>
+            </MudGrid>
+        }
+    </MudTabPanel>
+    
+    <MudTabPanel Text="Blob Storage" Icon="@Icons.Material.Filled.Folder">
+        @if (_blobError != null)
+        {
+            <MudAlert Severity="Severity.Error" Class="mb-4">
+                <strong>Error loading blobs:</strong> @_blobError
+            </MudAlert>
+        }
+        else if (_isLoadingBlobs)
+        {
+            <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="mb-4" />
+            <MudSkeleton SkeletonType="SkeletonType.Rectangle" Height="400px" />
+        }
+        else
+        {
+            <MudCard Elevation="2">
+                <MudCardHeader>
+                    <CardHeaderContent>
+                        <MudText Typo="Typo.h6">Container Structure</MudText>
+                    </CardHeaderContent>
+                    <CardHeaderActions>
+                        <MudChip T="string" Size="Size.Small" Color="Color.Info">@(_blobInspection?.TotalFolders ?? 0) evaluations</MudChip>
+                        <MudChip T="string" Size="Size.Small" Color="Color.Success">@(_blobInspection?.TotalFiles ?? 0) files</MudChip>
+                    </CardHeaderActions>
+                </MudCardHeader>
+                <MudCardContent Style="max-height: 60vh; overflow-y: auto;">
+                    @if (_blobInspection == null || _blobInspection.TotalFolders == 0)
+                    {
+                        <MudText Typo="Typo.body2" Color="Color.Default">No files found in container</MudText>
+                    }
+                    else
+                    {
+                        @foreach (var folder in _blobTreeItems.OrderBy(f => f.Name))
+                        {
+                            <MudExpansionPanels Dense="true" Class="mb-2">
+                                <MudExpansionPanel>
+                                    <TitleContent>
+                                        <div style="display: flex; align-items: center; gap: 8px;">
+                                            <MudIcon Icon="@Icons.Material.Filled.Folder" Size="Size.Small" />
+                                            <MudText Typo="Typo.body2"><strong>@folder.Name</strong></MudText>
+                                            <MudChip T="string" Size="Size.Small" Color="Color.Info">@folder.FileCount files</MudChip>
+                                        </div>
+                                    </TitleContent>
+                                    <ChildContent>
+                                        @if (folder.Children.Any(c => c.Children.Count > 0))
+                                        {
+                                            @* Nested folders (artifact folders like "hoofdrapport", "bijlage-a") *@
+                                            @foreach (var subfolder in folder.Children.Where(c => c.Children.Count > 0).OrderBy(c => c.Name))
+                                            {
+                                                <MudExpansionPanels Dense="true" Class="ml-4 mb-1">
+                                                    <MudExpansionPanel>
+                                                        <TitleContent>
+                                                            <div style="display: flex; align-items: center; gap: 8px;">
+                                                                <MudIcon Icon="@Icons.Material.Filled.FolderOpen" Size="Size.Small" Color="Color.Secondary" />
+                                                                <MudText Typo="Typo.body2">@subfolder.Name</MudText>
+                                                                <MudChip T="string" Size="Size.Small" Color="Color.Secondary">@subfolder.FileCount files</MudChip>
+                                                            </div>
+                                                        </TitleContent>
+                                                        <ChildContent>
+                                                            <MudList T="string" Dense="true" Class="ml-4">
+                                                                @foreach (var file in subfolder.Children.Where(c => c.Children.Count == 0).OrderBy(c => c.Name))
+                                                                {
+                                                                    <MudListItem T="string" Icon="@Icons.Material.Filled.InsertDriveFile" OnClick="@(() => DownloadBlob(folder.Name, subfolder.Name, file.Name))" Style="cursor: pointer;">
+                                                                        <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+                                                                            <MudText Typo="Typo.body2" Style="font-family: monospace; font-size: 0.875rem;">@file.Name</MudText>
+                                                                            <div style="display: flex; gap: 8px; align-items: center;">
+                                                                                <MudChip T="string" Size="Size.Small" Color="Color.Default">@GetFileType(file.Name)</MudChip>
+                                                                                <MudIcon Icon="@Icons.Material.Filled.Download" Size="Size.Small" Color="Color.Primary" />
+                                                                            </div>
+                                                                        </div>
+                                                                    </MudListItem>
+                                                                }
+                                                            </MudList>
+                                                        </ChildContent>
+                                                    </MudExpansionPanel>
+                                                </MudExpansionPanels>
+                                            }
+                                        }
+                                        
+                                        @* Direct files in evaluation folder (like state.json, discovery.json) *@
+                                        @if (folder.Children.Any(c => c.Children.Count == 0))
+                                        {
+                                            <MudList T="string" Dense="true">
+                                                @foreach (var file in folder.Children.Where(c => c.Children.Count == 0).OrderBy(c => c.Name))
+                                                {
+                                                    <MudListItem T="string" Icon="@Icons.Material.Filled.InsertDriveFile" OnClick="@(() => DownloadBlob(folder.Name, null, file.Name))" Style="cursor: pointer;">
+                                                        <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+                                                            <MudText Typo="Typo.body2">@file.Name</MudText>
+                                                            <div style="display: flex; gap: 8px; align-items: center;">
+                                                                <MudChip T="string" Size="Size.Small" Color="Color.Default">@GetFileType(file.Name)</MudChip>
+                                                                <MudIcon Icon="@Icons.Material.Filled.Download" Size="Size.Small" Color="Color.Primary" />
+                                                            </div>
+                                                        </div>
+                                                    </MudListItem>
+                                                }
+                                            </MudList>
+                                        }
+                                    </ChildContent>
+                                </MudExpansionPanel>
+                            </MudExpansionPanels>
+                        }
+                    }
+                </MudCardContent>
+            </MudCard>
+        }
+    </MudTabPanel>
+    
+    <MudTabPanel Text="Search Indexes" Icon="@Icons.Material.Filled.Search">
+        @if (_indexError != null)
+        {
+            <MudAlert Severity="Severity.Error" Class="mb-4">
+                <strong>Error loading indexes:</strong> @_indexError
+            </MudAlert>
+        }
+        else if (_isLoadingIndexes)
+        {
+            <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="mb-4" />
+            <MudSkeleton SkeletonType="SkeletonType.Rectangle" Height="200px" />
+        }
+        else
+        {
+            <MudGrid Spacing="3">
+                <MudItem xs="12" md="6">
+                    <MudCard Elevation="2">
+                        <MudCardHeader>
+                            <CardHeaderContent>
+                                <MudText Typo="Typo.h6">Evaluaties Index</MudText>
+                                <MudText Typo="Typo.caption">@(_searchInspection?.EvaluatiesIndexName ?? "N/A")</MudText>
+                            </CardHeaderContent>
+                        </MudCardHeader>
+                        <MudCardContent>
+                            <MudText Typo="Typo.h5" Color="Color.Primary" Class="mb-3">@((_searchInspection?.EvaluatiesDocumentCount ?? 0).ToString("N0")) documents</MudText>
+                            <MudDivider Class="my-3" />
+                            <MudText Typo="Typo.body2"><strong>Type:</strong> Metadata search</MudText>
+                            <MudText Typo="Typo.body2"><strong>Purpose:</strong> Evaluation discovery by title, year, ministry</MudText>
+                        </MudCardContent>
+                    </MudCard>
+                </MudItem>
+                
+                <MudItem xs="12" md="6">
+                    <MudCard Elevation="2">
+                        <MudCardHeader>
+                            <CardHeaderContent>
+                                <MudText Typo="Typo.h6">Documents Index</MudText>
+                                <MudText Typo="Typo.caption">@(_searchInspection?.DocumentsIndexName ?? "N/A")</MudText>
+                            </CardHeaderContent>
+                        </MudCardHeader>
+                        <MudCardContent>
+                            <MudText Typo="Typo.h5" Color="Color.Primary" Class="mb-3">@((_searchInspection?.DocumentsDocumentCount ?? 0).ToString("N0")) chunks</MudText>
+                            <MudDivider Class="my-3" />
+                            <MudText Typo="Typo.body2"><strong>Type:</strong> Content search</MudText>
+                            <MudText Typo="Typo.body2"><strong>Purpose:</strong> Full-text semantic search in documents</MudText>
+                        </MudCardContent>
+                    </MudCard>
+                </MudItem>
+            </MudGrid>
+        }
+    </MudTabPanel>
+</MudTabs>
+
+@code {
+    // Table storage state
+    private bool _isLoadingTables = true;
+    private string? _tableError;
+    private TableStorageInspection? _tableInspection;
+    private int _statePageSize = 100;
+    
+    // Blob storage state
+    private bool _isLoadingBlobs = true;
+    private string? _blobError;
+    private BlobStorageInspection? _blobInspection;
+    private HashSet<BlobTreeNode> _blobTreeItems = new();
+    
+    // Search indexes state
+    private bool _isLoadingIndexes = true;
+    private string? _indexError;
+    private SearchIndexInspection? _searchInspection;
+    
+    // General state
+    private bool _isLoading = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAllData();
+    }
+
+    private async Task RefreshAll()
+    {
+        _isLoading = true;
+        await InvokeAsync(StateHasChanged);
+        await LoadAllData();
+        _isLoading = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadAllData()
+    {
+        await Task.WhenAll(
+            LoadTableData(),
+            LoadBlobData(),
+            LoadIndexData()
+        );
+    }
+
+    private async Task LoadTableData()
+    {
+        _isLoadingTables = true;
+        _tableError = null;
+        
+        try
+        {
+            _tableInspection = await InspectionService.GetTableStorageInspectionAsync();
+        }
+        catch (Exception ex)
+        {
+            _tableError = ex.Message;
+        }
+        finally
+        {
+            _isLoadingTables = false;
+        }
+    }
+
+    private async Task LoadBlobData()
+    {
+        _isLoadingBlobs = true;
+        _blobError = null;
+        
+        try
+        {
+            _blobInspection = await InspectionService.GetBlobStorageInspectionAsync();
+            _blobTreeItems = InspectionService.BuildBlobTree(_blobInspection);
+        }
+        catch (Exception ex)
+        {
+            _blobError = ex.Message;
+        }
+        finally
+        {
+            _isLoadingBlobs = false;
+        }
+    }
+
+    private async Task LoadIndexData()
+    {
+        _isLoadingIndexes = true;
+        _indexError = null;
+        
+        try
+        {
+            _searchInspection = await InspectionService.GetSearchIndexesInspectionAsync();
+        }
+        catch (Exception ex)
+        {
+            _indexError = ex.Message;
+        }
+        finally
+        {
+            _isLoadingIndexes = false;
+        }
+    }
+
+    private void LoadMoreStates()
+    {
+        _statePageSize += 100;
+    }
+
+    private string GetFileType(string fileName)
+    {
+        if (fileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+            return "JSON";
+        if (fileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+            return "PDF";
+        return "File";
+    }
+
+    private string FormatValue(object? value)
+    {
+        if (value == null) return "null";
+        if (value is DateTime dt) return dt.ToString("yyyy-MM-dd HH:mm:ss");
+        if (value is DateTimeOffset dto) return dto.ToString("yyyy-MM-dd HH:mm:ss");
+        if (value is bool b) return b ? "true" : "false";
+        return value.ToString() ?? "null";
+    }
+
+    private async Task DownloadBlob(string evaluationId, string? subfolder, string filename)
+    {
+        try
+        {
+            var downloadUrl = await InspectionService.GetBlobDownloadUrlAsync(evaluationId, subfolder, filename);
+            if (downloadUrl != null)
+            {
+                // Open download in new tab
+                await JSRuntime.InvokeVoidAsync("open", downloadUrl, "_blank");
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to download blob: {EvaluationId}/{Subfolder}/{Filename}", evaluationId, subfolder, filename);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await Task.CompletedTask;
+    }
+}

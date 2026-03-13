@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="white">
+  <!-- Simplified Rijksoverheid crown -->
+  <path d="M20 75 L80 75 L75 85 L25 85 Z"/>
+  <path d="M25 50 L30 75 L70 75 L75 50 L65 55 L50 35 L35 55 Z"/>
+  <circle cx="25" cy="45" r="5"/>
+  <circle cx="50" cy="30" r="6"/>
+  <circle cx="75" cy="45" r="5"/>
+  <circle cx="35" cy="50" r="3"/>
+  <circle cx="65" cy="50" r="3"/>
+</svg>

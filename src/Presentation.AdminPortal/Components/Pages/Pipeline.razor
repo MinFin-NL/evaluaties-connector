@@ -1,0 +1,634 @@
+@page "/pipeline"
+@using EvaluatiesConnector.Application.Ingestion.src.Pipeline
+@using EvaluatiesConnector.Presentation.AdminPortal.Services
+@using EvaluatiesConnector.Presentation.AdminPortal.Models
+@rendermode InteractiveServer
+@inject PipelineExecutionService ExecutionService
+@inject PipelineServiceFactory ServiceFactory
+@implements IAsyncDisposable
+
+<PageTitle>Pipeline</PageTitle>
+
+<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
+    <MudText Typo="Typo.h4">Pipeline Execution</MudText>
+    <div style="display: flex; gap: 8px; align-items: center;">
+        <MudChip T="string" Size="Size.Medium" Color="@GetStateColor()" Icon="@GetStateIcon()">
+            @ExecutionService.State
+        </MudChip>
+        @if (ExecutionService.Duration.HasValue)
+        {
+            <MudChip T="string" Size="Size.Medium" Icon="@Icons.Material.Filled.Timer" Variant="Variant.Outlined">
+                @ExecutionService.Duration.Value.ToString(@"mm\:ss")
+            </MudChip>
+        }
+    </div>
+</div>
+
+<!-- Pipeline Progress Overview -->
+@if (_isRunning && ExecutionService.TotalStages > 0)
+{
+    <MudCard Elevation="2" Class="mb-4">
+        <MudCardContent Class="py-3">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                <MudText Typo="Typo.body1">
+                    <strong>@ExecutionService.CurrentStage</strong> 
+                    <MudText Typo="Typo.body2" Inline="true" Color="Color.Secondary">
+                        (Stage @ExecutionService.CurrentStageNumber of @ExecutionService.TotalStages)
+                    </MudText>
+                </MudText>
+                @if (ExecutionService.TotalCount > 0)
+                {
+                    <MudText Typo="Typo.body2" Color="Color.Secondary">
+                        @ExecutionService.ProcessedCount / @ExecutionService.TotalCount items
+                    </MudText>
+                }
+            </div>
+            <MudProgressLinear Color="Color.Primary" 
+                              Value="@((double)ExecutionService.CurrentStageNumber / ExecutionService.TotalStages * 100)" 
+                              Size="Size.Medium" 
+                              Rounded="true" />
+        </MudCardContent>
+    </MudCard>
+}
+
+@if (!string.IsNullOrEmpty(ExecutionService.ErrorMessage))
+{
+    <MudAlert Severity="Severity.Error" Class="mb-4" Dense="false" Icon="@Icons.Material.Filled.Error">
+        @ExecutionService.ErrorMessage
+    </MudAlert>
+}
+
+<!-- Pipeline Stages Timeline -->
+<MudCard Elevation="2" Class="mb-4">
+    <MudCardHeader>
+        <CardHeaderContent>
+            <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+                <MudText Typo="Typo.h6">Pipeline Stages</MudText>
+                <MudButton Variant="Variant.Text" 
+                          Color="Color.Primary" 
+                          Size="Size.Small"
+                          OnClick="ToggleSelectAll"
+                          Disabled="_isRunning">
+                    @(_selectAllStages ? "Deselect All" : "Select All")
+                </MudButton>
+            </div>
+        </CardHeaderContent>
+    </MudCardHeader>
+    <MudCardContent>
+        <!-- Horizontal Timeline -->
+        <div style="display: flex; align-items: center; margin-bottom: 24px; overflow-x: auto; padding: 16px 0;">
+            @foreach (var stage in _stages.OrderBy(s => s.Order))
+            {
+                <div style="flex: 1; display: flex; flex-direction: column; align-items: center;">
+                    <!-- Timeline Node -->
+                    <div style="display: flex; align-items: center; width: 100%; margin-bottom: 8px;">
+                        @if (stage.Order > 1)
+                        {
+                            <div style="flex: 1; height: 2px; background-color: var(--mud-palette-divider);"></div>
+                        }
+                        else
+                        {
+                            <div style="flex: 1;"></div>
+                        }
+                        <div @onclick="() => ToggleStageSelection(stage)" 
+                             style="width: 40px; height: 40px; border-radius: 50%; background-color: @GetStageNodeColor(stage); box-shadow: 0 2px 8px rgba(0,0,0,0.15); display: flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: @(!_isRunning ? "pointer" : "default");">
+                            <MudIcon Icon="@GetStageIcon(stage)" Size="Size.Medium" Style="color: white;" />
+                        </div>
+                        @if (stage != _stages.OrderBy(s => s.Order).Last())
+                        {
+                            <div style="flex: 1; height: 2px; background-color: var(--mud-palette-divider);"></div>
+                        }
+                        else
+                        {
+                            <div style="flex: 1;"></div>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+        
+        <!-- Stage Cards Below Timeline -->
+        <div style="display: flex; gap: 16px; overflow-x: auto;">
+            @foreach (var stage in _stages.OrderBy(s => s.Order))
+            {
+                <div style="flex: 1; min-width: 250px;">
+                    <MudCard Outlined="true" 
+                             Style="@GetStageCardStyleWithBackground(stage)"
+                             @onclick="() => ToggleStageSelection(stage)"
+                             Class="@(!_isRunning ? "cursor-pointer" : "")">
+                        <MudCardContent Class="pa-3">
+                            <!-- Stage Header -->
+                            <div style="display: flex; align-items: flex-start; gap: 8px; margin-bottom: 12px;">
+                                <div style="flex: 1;">
+                                    <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
+                                        <MudText Typo="Typo.subtitle1" Style="font-weight: 600;">
+                                            @stage.Name
+                                        </MudText>
+                                        @if (stage.HasOptions && !_isRunning)
+                                        {
+                                            <div @onclick:stopPropagation>
+                                                <MudIconButton Icon="@(stage.OptionsExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                                                              Size="Size.Small"
+                                                              Color="@(stage.OptionsExpanded ? Color.Primary : Color.Default)"
+                                                              OnClick="@(() => ToggleStageOptions(stage))" />
+                                            </div>
+                                        }
+                                    </div>
+                                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                                        @if (stage.Status != StageStatus.Idle)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Color="@GetStatusChipColor(stage.Status)">
+                                                @stage.Status
+                                            </MudChip>
+                                        }
+                                        @if (stage.Duration.HasValue)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Icon="@Icons.Material.Filled.Timer" Variant="Variant.Outlined">
+                                                @stage.Duration.Value.ToString(@"mm\:ss")
+                                            </MudChip>
+                                        }
+                                        
+                                        @* Pending count badge *@
+                                        @if (GetPendingCount(stage) >= 0)
+                                        {
+                                            <MudChip T="string" 
+                                                    Size="Size.Small" 
+                                                    Color="@(GetPendingCount(stage) == 0 ? Color.Success : Color.Info)">
+                                                @GetPendingCount(stage) pending
+                                            </MudChip>
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <!-- Stage Progress -->
+                            @if (stage.Status == StageStatus.Running && stage.TotalCount > 0)
+                            {
+                                <div class="mb-3">
+                                    <MudProgressLinear Color="Color.Primary" 
+                                                      Value="@stage.Progress" 
+                                                      Size="Size.Small"
+                                                      Rounded="true"
+                                                      Class="mb-1" />
+                                    <MudText Typo="Typo.caption" Color="Color.Secondary" Align="Align.Center">
+                                        @stage.ProcessedCount / @stage.TotalCount
+                                    </MudText>
+                                </div>
+                            }
+                            
+                            <!-- Stage Options -->
+                            @if (stage.HasOptions && !_isRunning && stage.OptionsExpanded)
+                            {
+                                <div style="margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--mud-palette-divider);" @onclick:stopPropagation>
+                                    @RenderStageOptions(stage)
+                                </div>
+                            }
+                        </MudCardContent>
+                    </MudCard>
+                </div>
+            }
+        </div>
+    </MudCardContent>
+    <MudCardActions Class="pa-3" Style="display: flex; gap: 12px;">
+        <MudButton Variant="Variant.Filled" 
+                  Color="Color.Primary" 
+                  StartIcon="@Icons.Material.Filled.PlayArrow"
+                  OnClick="StartPipeline"
+                  Disabled="@(!CanRunPipeline())"
+                  Size="Size.Large">
+            @GetRunButtonText()
+        </MudButton>
+        <MudButton Variant="Variant.Outlined" 
+                  Color="Color.Error" 
+                  StartIcon="@Icons.Material.Filled.Stop"
+                  OnClick="CancelPipeline"
+                  Disabled="!_isRunning"
+                  Size="Size.Large">
+            Cancel
+        </MudButton>
+    </MudCardActions>
+</MudCard>
+
+@code {
+    private List<PipelineStageViewModel> _stages = new();
+    private bool _selectAllStages = false;
+    private PipelineOptions _options = new() { GoldenOnly = false, Force = false, Parallelism = 3 };
+    private bool _isRunning = false;
+    private PeriodicTimer? _pollingTimer;
+    private CancellationTokenSource? _cts;
+    
+    // Pending count statistics
+    private int _pendingIngestion = 0;
+    private int _pendingExtraction = 0;
+    private int _pendingEmbeddings = 0;
+    private int _pendingIndexing = 0;
+
+    protected override async Task OnInitializedAsync()
+    {
+        InitializeStages();
+        await LoadPendingCountsAsync();
+
+        _cts = new CancellationTokenSource();
+        _pollingTimer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        _ = RunPollingLoopAsync();
+    }
+
+    private void InitializeStages()
+    {
+        _stages = new List<PipelineStageViewModel>
+        {
+            new() { Id = "Discovery", Name = "Discovery", Order = 1, HasOptions = true, IsSelected = true, OptionsExpanded = false },
+            new() { Id = "Ingestion", Name = "Ingestion", Order = 2, HasOptions = true, IsSelected = true, OptionsExpanded = false },
+            new() { Id = "Extraction", Name = "Extraction", Order = 3, HasOptions = true, IsSelected = true, OptionsExpanded = false },
+            new() { Id = "Generation", Name = "Generation", Order = 4, HasOptions = true, IsSelected = true, OptionsExpanded = false },
+            new() { Id = "Synchronization", Name = "Synchronization", Order = 5, HasOptions = false, IsSelected = true, OptionsExpanded = false }
+        };
+        _selectAllStages = true;
+    }
+
+    private void ToggleStageSelection(PipelineStageViewModel stage)
+    {
+        if (_isRunning) return;
+        stage.IsSelected = !stage.IsSelected;
+        UpdateSelectAllState();
+    }
+
+    private void SetStageSelection(PipelineStageViewModel stage, bool selected)
+    {
+        if (_isRunning) return;
+        stage.IsSelected = selected;
+        UpdateSelectAllState();
+    }
+
+    private void UpdateSelectAllState()
+    {
+        _selectAllStages = _stages.All(s => s.IsSelected);
+    }
+
+    private void ToggleSelectAll()
+    {
+        if (_isRunning) return;
+        _selectAllStages = !_selectAllStages;
+        foreach (var stage in _stages)
+        {
+            stage.IsSelected = _selectAllStages;
+        }
+    }
+
+    private void ToggleStageOptions(PipelineStageViewModel stage)
+    {
+        stage.OptionsExpanded = !stage.OptionsExpanded;
+        StateHasChanged();
+    }
+
+    private RenderFragment RenderStageOptions(PipelineStageViewModel stage) => __builder =>
+    {
+        switch (stage.Id)
+        {
+            case "Discovery":
+                <MudCheckBox @bind-Value="stage.Options.GoldenOnly" 
+                            Label="Golden URLs Only" 
+                            Color="Color.Primary" 
+                            Dense="true"
+                            Disabled="_isRunning" />
+                break;
+                
+            case "Ingestion":
+            case "Extraction":
+            case "Generation":
+                <MudCheckBox @bind-Value="stage.Options.ForceReprocess" 
+                            Label="Force Reprocess" 
+                            Color="Color.Primary" 
+                            Dense="true"
+                            Disabled="_isRunning" 
+                            Class="mb-2" />
+                <MudSlider @bind-Value="stage.Options.Parallelism" 
+                          Min="1" 
+                          Max="10" 
+                          Step="1" 
+                          Color="Color.Primary" 
+                          Disabled="_isRunning">
+                    Parallelism: @stage.Options.Parallelism
+                </MudSlider>
+                break;
+                
+            case "Synchronization":
+                <MudText Typo="Typo.caption" Color="Color.Default">
+                    No configuration options
+                </MudText>
+                break;
+        }
+    };
+
+    private bool CanRunPipeline()
+    {
+        return !_isRunning && _stages.Any(s => s.IsSelected);
+    }
+
+    private string GetRunButtonText()
+    {
+        var selectedStages = _stages.Where(s => s.IsSelected).OrderBy(s => s.Order).ToList();
+        
+        if (selectedStages.Count == 0)
+            return "Select Stages to Run";
+        if (selectedStages.Count == 1)
+            return $"Run {selectedStages[0].Name}";
+        if (selectedStages.Count == _stages.Count)
+            return "Run Full Pipeline";
+        
+        return $"Run {selectedStages.Count} Stages";
+    }
+
+    private Color GetStageColor(PipelineStageViewModel stage)
+    {
+        return stage.Status switch
+        {
+            StageStatus.Idle => stage.IsSelected ? Color.Primary : Color.Default,
+            StageStatus.Pending => Color.Info,
+            StageStatus.Running => Color.Warning,
+            StageStatus.Completed => Color.Success,
+            StageStatus.Failed => Color.Error,
+            _ => Color.Default
+        };
+    }
+
+    private Variant GetStageVariant(PipelineStageViewModel stage)
+    {
+        return stage.Status switch
+        {
+            StageStatus.Idle => stage.IsSelected ? Variant.Filled : Variant.Outlined,
+            StageStatus.Running => Variant.Filled,
+            StageStatus.Completed => Variant.Filled,
+            StageStatus.Failed => Variant.Filled,
+            _ => Variant.Outlined
+        };
+    }
+
+    private string GetStageIcon(PipelineStageViewModel stage)
+    {
+        if (stage.Status == StageStatus.Running)
+            return Icons.Material.Filled.PlayArrow;
+        if (stage.Status == StageStatus.Completed)
+            return Icons.Material.Filled.CheckCircle;
+        if (stage.Status == StageStatus.Failed)
+            return Icons.Material.Filled.Error;
+        if (stage.Status == StageStatus.Pending)
+            return Icons.Material.Filled.Schedule;
+        
+        return stage.Id switch
+        {
+            "Discovery" => Icons.Material.Filled.Search,
+            "Ingestion" => Icons.Material.Filled.Download,
+            "Extraction" => Icons.Material.Filled.Description,
+            "Generation" => Icons.Material.Filled.AutoAwesome,
+            "Synchronization" => Icons.Material.Filled.Sync,
+            _ => Icons.Material.Filled.Circle
+        };
+    }
+
+    private Color GetStatusChipColor(StageStatus status)
+    {
+        return status switch
+        {
+            StageStatus.Running => Color.Warning,
+            StageStatus.Completed => Color.Success,
+            StageStatus.Failed => Color.Error,
+            StageStatus.Pending => Color.Info,
+            _ => Color.Default
+        };
+    }
+
+    private string GetStageCardStyle(PipelineStageViewModel stage)
+    {
+        var baseStyle = "cursor: pointer; transition: all 0.2s ease; height: 100%;";
+        if (stage.IsSelected)
+        {
+            return $"{baseStyle} border: 2px solid var(--mud-palette-primary); background-color: var(--mud-palette-surface);";
+        }
+        return baseStyle;
+    }
+
+    private string GetStageCardStyleWithBackground(PipelineStageViewModel stage)
+    {
+        var backgroundColor = stage.Status switch
+        {
+            StageStatus.Running => "rgba(255, 152, 0, 0.08)",
+            StageStatus.Completed => "rgba(76, 175, 80, 0.08)",
+            StageStatus.Failed => "rgba(244, 67, 54, 0.08)",
+            _ => stage.IsSelected ? "rgba(1, 104, 155, 0.12)" : "rgba(128, 128, 128, 0.03)"
+        };
+        
+        var borderColor = stage.IsSelected ? "var(--mud-palette-primary)" : "var(--mud-palette-divider)";
+        var borderWidth = stage.IsSelected ? "2px" : "1px";
+        
+        return $"background-color: {backgroundColor}; border: {borderWidth} solid {borderColor}; border-radius: 8px; transition: all 0.2s ease;";
+    }
+
+    private string GetStageNodeColor(PipelineStageViewModel stage)
+    {
+        return stage.Status switch
+        {
+            StageStatus.Running => "var(--mud-palette-warning)",
+            StageStatus.Completed => "var(--mud-palette-success)",
+            StageStatus.Failed => "var(--mud-palette-error)",
+            StageStatus.Pending => "var(--mud-palette-info)",
+            _ => stage.IsSelected ? "var(--mud-palette-primary)" : "var(--mud-palette-action-disabled)"
+        };
+    }
+
+    private string GetStageNodeBorderColor(PipelineStageViewModel stage)
+    {
+        return stage.Status switch
+        {
+            StageStatus.Running => "var(--mud-palette-warning)",
+            StageStatus.Completed => "var(--mud-palette-success)",
+            StageStatus.Failed => "var(--mud-palette-error)",
+            StageStatus.Pending => "var(--mud-palette-info)",
+            _ => stage.IsSelected ? "var(--mud-palette-primary)" : "var(--mud-palette-divider)"
+        };
+    }
+
+    private PipelineStageViewModel? GetPreviousStage(PipelineStageViewModel stage)
+    {
+        return _stages.Where(s => s.Order < stage.Order).OrderByDescending(s => s.Order).FirstOrDefault();
+    }
+
+    private string GetStateIcon()
+    {
+        return ExecutionService.State switch
+        {
+            PipelineExecutionState.Running => Icons.Material.Filled.PlayArrow,
+            PipelineExecutionState.Completed => Icons.Material.Filled.CheckCircle,
+            PipelineExecutionState.Failed => Icons.Material.Filled.Error,
+            PipelineExecutionState.Cancelled => Icons.Material.Filled.Cancel,
+            _ => Icons.Material.Filled.Circle
+        };
+    }
+
+    private async Task RunPollingLoopAsync()
+    {
+        try
+        {
+            while (await _pollingTimer!.WaitForNextTickAsync(_cts!.Token))
+            {
+                await InvokeAsync(() =>
+                {
+                    UpdateStageStatuses(); // Check BEFORE _isRunning changes
+                    UpdateRunningState();  // Update _isRunning AFTER checking transitions
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected when component is disposed
+        }
+    }
+
+    private void UpdateRunningState()
+    {
+        _isRunning = ExecutionService.State == PipelineExecutionState.Running;
+    }
+
+    private void UpdateStageStatuses()
+    {
+        var wasRunning = _isRunning;
+        var isNowRunning = ExecutionService.State == PipelineExecutionState.Running;
+        
+        // Detect transition from running to stopped
+        if (wasRunning && !isNowRunning)
+        {
+            var finalState = ExecutionService.State;
+            foreach (var stage in _stages.Where(s => s.IsSelected))
+            {
+                if (stage.Status == StageStatus.Running || stage.Status == StageStatus.Pending)
+                {
+                    stage.Status = finalState switch
+                    {
+                        PipelineExecutionState.Completed => StageStatus.Completed,
+                        PipelineExecutionState.Failed => StageStatus.Failed,
+                        PipelineExecutionState.Cancelled => StageStatus.Idle,
+                        _ => stage.Status
+                    };
+                }
+            }
+            return;
+        }
+        
+        if (!isNowRunning) return;
+        
+        var currentStageName = ExecutionService.CurrentStage;
+        var currentStage = _stages.FirstOrDefault(s => s.Name == currentStageName);
+        
+        if (currentStage != null)
+        {
+            currentStage.Status = StageStatus.Running;
+            currentStage.ProcessedCount = ExecutionService.ProcessedCount;
+            currentStage.TotalCount = ExecutionService.TotalCount;
+            
+            // Mark previous SELECTED stages as completed
+            foreach (var stage in _stages.Where(s => s.IsSelected && s.Order < currentStage.Order))
+            {
+                if (stage.Status != StageStatus.Failed)
+                    stage.Status = StageStatus.Completed;
+            }
+        }
+    }
+
+    private async Task StartPipeline()
+    {
+        var selectedStages = _stages.Where(s => s.IsSelected).OrderBy(s => s.Order).ToList();
+        
+        if (selectedStages.Count == 0)
+            return;
+        
+        try
+        {
+            // Reset all stage statuses
+            foreach (var stage in _stages)
+            {
+                stage.Status = stage.IsSelected ? StageStatus.Pending : StageStatus.Idle;
+                stage.Duration = null;
+                stage.ProcessedCount = 0;
+                stage.TotalCount = 0;
+                stage.StatusMessage = null;
+            }
+            
+            // Build pipeline options from selected stages
+            var discoveryStage = selectedStages.FirstOrDefault(s => s.Id == "Discovery");
+            var options = new PipelineOptions
+            {
+                GoldenOnly = discoveryStage?.Options.GoldenOnly ?? false,
+                Parallelism = selectedStages.FirstOrDefault(s => s.HasOptions && s.Id != "Discovery")?.Options.Parallelism ?? 3,
+                Force = selectedStages.FirstOrDefault(s => s.HasOptions && s.Id != "Discovery")?.Options.ForceReprocess ?? false
+            };
+            
+            _isRunning = true;
+            
+            // Execute selected stages
+            var stageIds = selectedStages.Select(s => s.Id).ToList();
+            await ExecutionService.StartSelectedStagesAsync(stageIds, options);
+        }
+        catch (Exception)
+        {
+            // Error will be logged through the logging system
+            _isRunning = false;
+        }
+    }
+
+    private void CancelPipeline()
+    {
+        ExecutionService.Cancel();
+    }
+
+    private Color GetStateColor()
+    {
+        return ExecutionService.State switch
+        {
+            PipelineExecutionState.Idle => Color.Default,
+            PipelineExecutionState.Running => Color.Info,
+            PipelineExecutionState.Completed => Color.Success,
+            PipelineExecutionState.Failed => Color.Error,
+            PipelineExecutionState.Cancelled => Color.Warning,
+            _ => Color.Default
+        };
+    }
+    
+    private async Task LoadPendingCountsAsync()
+    {
+        try
+        {
+            var metadataService = ServiceFactory.CreateMetadataTableService();
+            var states = await metadataService.QueryMetadataAsync();
+            var active = states.Where(s => !s.DeletedAt.HasValue).ToList();
+            
+            _pendingIngestion = active.Count(s => !s.IngestedAt.HasValue);
+            _pendingExtraction = active.Count(s => s.IngestedAt.HasValue && !s.ExtractedAt.HasValue);
+            _pendingEmbeddings = active.Count(s => s.ExtractedAt.HasValue && !s.GeneratedAt.HasValue);
+            _pendingIndexing = active.Count(s => s.GeneratedAt.HasValue && !s.IndexedAt.HasValue);
+        }
+        catch (Exception)
+        {
+            // If metadata loading fails, keep counts at 0
+        }
+    }
+    
+    private int GetPendingCount(PipelineStageViewModel stage)
+    {
+        return stage.Id switch
+        {
+            "Ingestion" => _pendingIngestion,
+            "Extraction" => _pendingExtraction,
+            "Generation" => _pendingEmbeddings,
+            "Synchronization" => _pendingIndexing,
+            _ => -1 // Discovery stage has no pending count
+        };
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _pollingTimer?.Dispose();
+    }
+}

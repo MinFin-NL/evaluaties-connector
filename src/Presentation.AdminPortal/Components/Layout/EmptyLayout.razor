@@ -1,0 +1,26 @@
+@inherits LayoutComponentBase
+
+<MudThemeProvider Theme="@_theme" IsDarkMode="true" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+@Body
+
+@code {
+    private MudBlazor.MudTheme _theme = new()
+    {
+        PaletteDark = new MudBlazor.PaletteDark()
+        {
+            Primary = "#01689B",        // Rijksoverheid blauw
+            Secondary = "#154273",      // Donkere variant
+            Info = "#007BC7",           // Info blauw
+            Surface = "#2D2D30",
+            Background = "#1E1E1E",
+            BackgroundGray = "#252526",
+            TextPrimary = "#D4D4D4",
+            TextSecondary = "#9CA3AF",
+            Divider = "#3E3E42"
+        }
+    };
+}

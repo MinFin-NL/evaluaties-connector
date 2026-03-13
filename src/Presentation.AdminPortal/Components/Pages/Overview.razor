@@ -1,0 +1,278 @@
+@page "/"
+@using EvaluatiesConnector.Application.Ingestion.src.Pipeline
+@using EvaluatiesConnector.Domain.Models
+@using EvaluatiesConnector.Presentation.AdminPortal.Services
+@rendermode InteractiveServer
+@inject PipelineServiceFactory ServiceFactory
+@inject CronSchedulerService SchedulerService
+@inject PipelineExecutionService PipelineService
+@inject ActivityMonitorService ActivityMonitor
+@inject McpServerService McpService
+@inject ISnackbar Snackbar
+
+<PageTitle>Overview</PageTitle>
+
+<MudText Typo="Typo.h4" Class="mb-4">Dashboard</MudText>
+
+@if (_isLoading)
+{
+    <MudProgressCircular Color="Color.Primary" Indeterminate="true" />
+}
+else
+{
+    <MudGrid>
+        <MudItem xs="12" md="4">
+            <MudCard Elevation="2">
+                <MudCardContent>
+                    <div class="d-flex justify-space-between">
+                        <div>
+                            <MudText Typo="Typo.h3" Color="Color.Primary">@_totalEvaluations</MudText>
+                            <MudText Typo="Typo.body1" Class="mud-text-secondary">Total Evaluaties</MudText>
+                        </div>
+                        <MudIcon Icon="@Icons.Material.Filled.Description" Size="Size.Large" Color="Color.Primary" />
+                    </div>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+
+        <MudItem xs="12" md="4">
+            <MudCard Elevation="2">
+                <MudCardContent>
+                    <div class="d-flex justify-space-between">
+                        <div>
+                            <MudText Typo="Typo.h3" Color="Color.Success">@_fullyIndexed</MudText>
+                            <MudText Typo="Typo.body1" Class="mud-text-secondary">Fully Indexed</MudText>
+                        </div>
+                        <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Size="Size.Large" Color="Color.Success" />
+                    </div>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+
+        <MudItem xs="12" md="4">
+            <MudCard Elevation="2">
+                <MudCardContent>
+                    <div class="d-flex justify-space-between">
+                        <div>
+                            <MudText Typo="Typo.h3" Color="Color.Warning">@(_totalEvaluations - _fullyIndexed)</MudText>
+                            <MudText Typo="Typo.body1" Class="mud-text-secondary">In Progress</MudText>
+                        </div>
+                        <MudIcon Icon="@Icons.Material.Filled.HourglassEmpty" Size="Size.Large" Color="Color.Warning" />
+                    </div>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+
+        <MudItem xs="12" md="4">
+            <MudCard Elevation="2">
+                <MudCardContent>
+                    <div class="d-flex justify-space-between">
+                        <div>
+                            @if (_mcpStatus?.IsHealthy == true)
+                            {
+                                <MudText Typo="Typo.h3" Color="Color.Success">Running</MudText>
+                            }
+                            else
+                            {
+                                <MudText Typo="Typo.h3" Color="Color.Error">Offline</MudText>
+                            }
+                            <MudText Typo="Typo.body1" Class="mud-text-secondary">MCP Server</MudText>
+                            @if (_mcpStatus != null)
+                            {
+                                <MudText Typo="Typo.caption">@_mcpStatus.ToolCount tools available</MudText>
+                            }
+                        </div>
+                        <MudIcon Icon="@Icons.Material.Filled.Api" Size="Size.Large" 
+                                 Color="@(_mcpStatus?.IsHealthy == true ? Color.Success : Color.Error)" />
+                    </div>
+                </MudCardContent>
+                <MudCardActions>
+                    <MudButton Href="/mcp" Size="Size.Small" Color="Color.Primary">View Details</MudButton>
+                </MudCardActions>
+            </MudCard>
+        </MudItem>
+
+
+        <MudItem xs="12" md="4">
+            <MudCard Elevation="2">
+                <MudCardHeader>
+                    <CardHeaderContent>
+                        <MudText Typo="Typo.h6">Scheduled Pipeline Execution</MudText>
+                    </CardHeaderContent>
+                </MudCardHeader>
+                <MudCardContent>
+                    <div class="d-flex align-center gap-4">
+                        <div>
+                            <MudText Typo="Typo.body2" Class="mb-2">
+                                <strong>Status:</strong>
+                                @if (SchedulerService.IsEnabled)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Success">Enabled</MudChip>
+                                }
+                                else
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Default">Disabled</MudChip>
+                                }
+                            </MudText>
+                            @if (SchedulerService.IsEnabled && SchedulerService.NextRunTime.HasValue)
+                            {
+                                <MudText Typo="Typo.body2">
+                                    <strong>Next Run:</strong> @SchedulerService.NextRunTime.Value.ToString("dddd, MMMM d, yyyy HH:mm") UTC
+                                </MudText>
+                            }
+                            <MudText Typo="Typo.body2">
+                                <strong>Schedule:</strong> @SchedulerService.CronExpression
+                            </MudText>
+                        </div>
+                        <MudSpacer />
+                        <MudButton
+                            Variant="Variant.Filled"
+                            Color="Color.Primary"
+                            OnClick="TriggerScheduledJob"
+                            Disabled="@(PipelineService.State == PipelineExecutionState.Running)"
+                            StartIcon="@Icons.Material.Filled.PlayArrow">
+                            Trigger Now
+                        </MudButton>
+                    </div>
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+
+       <MudItem xs="12" md="4">
+            <MudCard Elevation="2">
+                <MudCardHeader>
+                    <CardHeaderContent>
+                        <MudText Typo="Typo.h6">Recent Activity</MudText>
+                    </CardHeaderContent>
+                    <CardHeaderActions>
+                        @if (_recentActivity.Count > 3)
+                        {
+                            <MudIconButton Icon="@(_showAllActivities ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                                          Size="Size.Small"
+                                          Color="@(_showAllActivities ? Color.Primary : Color.Default)"
+                                          OnClick="@(() => ToggleShowAllActivities())" />
+                        }
+                    </CardHeaderActions>
+                </MudCardHeader>
+                <MudCardContent>
+                    @if (_recentActivity.Any())
+                    {
+                        <MudTimeline TimelineOrientation="TimelineOrientation.Vertical" TimelinePosition="TimelinePosition.Start">
+                            @foreach (var activity in (_showAllActivities ? _recentActivity : _recentActivity.Take(3)))
+                                {
+                                    <MudTimelineItem Color="@GetActivityColor(activity.Status)" Size="Size.Small">
+                                        <ItemContent>
+                                            <MudText Typo="Typo.body2"><strong>@activity.Stage</strong></MudText>
+                                            <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                                                @activity.StartedAt.ToString("g")
+                                                @if (activity.CompletedAt.HasValue && activity.DurationSeconds > 0)
+                                                {
+                                                    <text> - Duration: @activity.DurationSeconds.ToString("F1")s</text>
+                                                }
+                                            </MudText>
+                                            @if (activity.TotalItems > 0)
+                                            {
+                                                <MudText Typo="Typo.caption" Class="mud-text-secondary">
+                                                    Processed: @activity.ProcessedItems/@activity.TotalItems
+                                                    @if (activity.FailedItems > 0)
+                                                    {
+                                                        <text>, Failed: @activity.FailedItems</text>
+                                                    }
+                                                    @if (activity.SkippedItems > 0)
+                                                    {
+                                                        <text>, Skipped: @activity.SkippedItems</text>
+                                                    }
+                                                </MudText>
+                                            }
+                                            <MudChip T="string" Size="Size.Small" Color="@GetActivityColor(activity.Status)">@activity.Status</MudChip>
+                                        </ItemContent>
+                                </MudTimelineItem>
+                            }
+                        </MudTimeline>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.body2" Class="mud-text-secondary">No recent activity</MudText>
+                    }
+                </MudCardContent>
+            </MudCard>
+        </MudItem>
+    </MudGrid>
+}
+
+@code {
+    private bool _isLoading = true;
+    private int _totalEvaluations = 0;
+    private int _fullyIndexed = 0;
+    private List<PipelineActivity> _recentActivity = new();
+    private McpServerStatus? _mcpStatus;
+    private bool _showAllActivities = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var metadataService = ServiceFactory.CreateMetadataTableService();
+            
+            // Query all metadata
+            var states = await metadataService.QueryMetadataAsync();
+            
+            // Calculate totals
+            _totalEvaluations = states.Count;
+            
+            // Calculate fully indexed (excluding deleted items)
+            var active = states.Where(s => !s.DeletedAt.HasValue).ToList();
+            _fullyIndexed = active.Count(s => s.IndexedAt.HasValue);
+
+            // Get recent pipeline activities using ActivityMonitorService
+            var activityResult = await ActivityMonitor.GetActivitiesAsync(page: 1, pageSize: 10);
+            _recentActivity = activityResult.Activities;
+
+            // Get MCP server status
+            _mcpStatus = await McpService.GetStatusAsync();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error loading overview data: {ex.Message}");
+        }
+        finally
+        {
+            _isLoading = false;
+        }
+    }
+
+    private async Task TriggerScheduledJob()
+    {
+        try
+        {
+            await PipelineService.StartFullPipelineAsync(SchedulerService.ScheduledOptions);
+            Snackbar.Add("Scheduled pipeline execution started", Severity.Success);
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("already running"))
+        {
+            Snackbar.Add("Pipeline is already running", Severity.Warning);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Failed to start pipeline: {ex.Message}", Severity.Error);
+        }
+    }
+
+    private void ToggleShowAllActivities()
+    {
+        _showAllActivities = !_showAllActivities;
+    }
+
+    private Color GetActivityColor(string status)
+    {
+        return status switch
+        {
+            ActivityStatus.Success => Color.Success,
+            ActivityStatus.Failed => Color.Error,
+            ActivityStatus.Running => Color.Info,
+            ActivityStatus.PartialSuccess => Color.Warning,
+            ActivityStatus.Cancelled => Color.Default,
+            _ => Color.Default
+        };
+    }
+}

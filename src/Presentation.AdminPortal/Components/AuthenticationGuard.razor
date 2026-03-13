@@ -1,0 +1,41 @@
+@using EvaluatiesConnector.Presentation.AdminPortal.Services
+@rendermode InteractiveServer
+@inject AuthService AuthService
+@inject NavigationManager Navigation
+
+@if (_isChecking)
+{
+    <div style="display: flex; align-items: center; justify-content: center; height: 100vh;">
+        <p>Loading...</p>
+    </div>
+}
+else if (_isAuthenticated)
+{
+    @ChildContent
+}
+
+@code {
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private bool _isChecking = true;
+    private bool _isAuthenticated = false;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _isAuthenticated = await AuthService.IsAuthenticatedAsync();
+            _isChecking = false;
+
+            if (!_isAuthenticated && AuthService.IsAuthenticationEnabled)
+            {
+                Navigation.NavigateTo("/login", forceLoad: true);
+            }
+            else
+            {
+                StateHasChanged();
+            }
+        }
+    }
+}

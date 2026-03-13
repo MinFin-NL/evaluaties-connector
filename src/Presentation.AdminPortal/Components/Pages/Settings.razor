@@ -1,0 +1,293 @@
+@page "/settings"
+@using EvaluatiesConnector.Presentation.AdminPortal.Services
+@using EvaluatiesConnector.Presentation.AdminPortal.Components.Dialogs
+@using Microsoft.Extensions.Configuration
+@using EvaluatiesConnector.Application.Ingestion.src.Pipeline
+@rendermode InteractiveServer
+@inject InfrastructureResetService ResetService
+@inject IDialogService DialogService
+@inject IConfiguration Configuration
+@inject CronSchedulerService SchedulerService
+@inject PipelineExecutionService PipelineService
+@inject ISnackbar Snackbar
+@implements IAsyncDisposable
+
+<PageTitle>Settings</PageTitle>
+
+<MudText Typo="Typo.h4" Class="mb-4">Settings</MudText>
+
+<MudGrid Spacing="3">
+    <MudItem xs="12" lg="6">
+        <MudCard Elevation="2">
+            <MudCardHeader>
+                <CardHeaderContent>
+                    <MudText Typo="Typo.h6">Azure Configuration</MudText>
+                </CardHeaderContent>
+            </MudCardHeader>
+            <MudCardContent>
+                <MudText Typo="Typo.subtitle2" Class="mb-2">Storage</MudText>
+                <MudText Typo="Typo.body2" Class="mb-1 ml-3"><strong>Connection:</strong> @MaskSecret(Configuration["Azure:Storage:ConnectionString"])</MudText>
+                <MudText Typo="Typo.body2" Class="mb-1 ml-3"><strong>Container:</strong> @Configuration["Azure:Storage:PipelineContainer"]</MudText>
+                <MudText Typo="Typo.body2" Class="mb-3 ml-3"><strong>Table:</strong> @Configuration["Azure:Storage:MetadataTableName"]</MudText>
+                
+                <MudText Typo="Typo.subtitle2" Class="mb-2">Search</MudText>
+                <MudText Typo="Typo.body2" Class="mb-1 ml-3"><strong>Endpoint:</strong> @Configuration["Azure:Search:Endpoint"]</MudText>
+                <MudText Typo="Typo.body2" Class="mb-1 ml-3"><strong>ApiKey:</strong> @MaskSecret(Configuration["Azure:Search:ApiKey"])</MudText>
+                <MudText Typo="Typo.body2" Class="mb-1 ml-3"><strong>Documents Index:</strong> @Configuration["Azure:Search:DocumentsIndexName"]</MudText>
+                <MudText Typo="Typo.body2" Class="mb-3 ml-3"><strong>Evaluaties Index:</strong> @Configuration["Azure:Search:EvaluatiesIndexName"]</MudText>
+                
+                <MudText Typo="Typo.subtitle2" Class="mb-2">OpenAI</MudText>
+                <MudText Typo="Typo.body2" Class="mb-1 ml-3"><strong>Endpoint:</strong> @Configuration["Azure:OpenAI:Endpoint"]</MudText>
+                <MudText Typo="Typo.body2" Class="mb-1 ml-3"><strong>ApiKey:</strong> @MaskSecret(Configuration["Azure:OpenAI:ApiKey"])</MudText>
+                <MudText Typo="Typo.body2" Class="mb-3 ml-3"><strong>Embedding Model:</strong> @Configuration["Azure:OpenAI:EmbeddingDeploymentName"]</MudText>
+                
+                <MudText Typo="Typo.subtitle2" Class="mb-2">Document Intelligence</MudText>
+                <MudText Typo="Typo.body2" Class="mb-1 ml-3"><strong>Endpoint:</strong> @Configuration["Azure:DocumentIntelligence:Endpoint"]</MudText>
+                <MudText Typo="Typo.body2" Class="mb-3 ml-3"><strong>ApiKey:</strong> @MaskSecret(Configuration["Azure:DocumentIntelligence:ApiKey"])</MudText>
+                
+                <MudText Typo="Typo.subtitle2" Class="mb-2">Text Analytics</MudText>
+                <MudText Typo="Typo.body2" Class="mb-1 ml-3"><strong>Endpoint:</strong> @Configuration["Azure:TextAnalytics:Endpoint"]</MudText>
+                <MudText Typo="Typo.body2" Class="mb-1 ml-3"><strong>ApiKey:</strong> @MaskSecret(Configuration["Azure:TextAnalytics:ApiKey"])</MudText>
+                
+                <MudAlert Severity="Severity.Info" Class="mt-4" Dense="true">
+                    Configuration loaded from appsettings.json
+                </MudAlert>
+            </MudCardContent>
+        </MudCard>
+    </MudItem>
+    
+    <MudItem xs="12" lg="6">
+        <MudCard Elevation="2" Class="mb-3">
+            <MudCardHeader>
+                <CardHeaderContent>
+                    <MudText Typo="Typo.h6">Scheduled Pipeline Execution</MudText>
+                </CardHeaderContent>
+            </MudCardHeader>
+            <MudCardContent>
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    <strong>Status:</strong>
+                    @if (SchedulerService.IsEnabled)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Success">Enabled</MudChip>
+                    }
+                    else
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Default">Disabled</MudChip>
+                    }
+                </MudText>
+                
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    <strong>Cron Expression:</strong> @SchedulerService.CronExpression
+                </MudText>
+                
+                @if (SchedulerService.IsEnabled && SchedulerService.NextRunTime.HasValue)
+                {
+                    <MudText Typo="Typo.body2" Class="mb-2">
+                        <strong>Next Run:</strong> @SchedulerService.NextRunTime.Value.ToString("dddd, MMMM d, yyyy HH:mm") UTC
+                    </MudText>
+                }
+                
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    <strong>Parallelism:</strong> @SchedulerService.ScheduledOptions.Parallelism
+                </MudText>
+                
+                <MudText Typo="Typo.body2" Class="mb-3">
+                    <strong>Force Reprocess:</strong> @(SchedulerService.ScheduledOptions.Force ? "Yes" : "No")
+                </MudText>
+                
+                <MudButton
+                    Variant="Variant.Filled"
+                    Color="Color.Primary"
+                    OnClick="TriggerScheduledJob"
+                    Disabled="@(PipelineService.State == PipelineExecutionState.Running)"
+                    StartIcon="@Icons.Material.Filled.PlayArrow"
+                    FullWidth="true">
+                    Trigger Scheduled Job Now
+                </MudButton>
+                
+                <MudAlert Severity="Severity.Info" Class="mt-3" Dense="true">
+                    Configure scheduling in appsettings.json under "Scheduler" section
+                </MudAlert>
+            </MudCardContent>
+        </MudCard>
+        
+        <MudCard Elevation="2">
+            <MudCardHeader>
+                <CardHeaderContent>
+                    <MudText Typo="Typo.h6">Infrastructure Reset</MudText>
+                </CardHeaderContent>
+            </MudCardHeader>
+            <MudCardContent>
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
+                    <strong>EXTREMELY DESTRUCTIVE!</strong> This will delete ALL data and recreate indexes.
+                </MudAlert>
+                
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    <strong>State:</strong> 
+                    <MudChip T="string" Size="Size.Small" Color="@GetStateColor()">@ResetService.State</MudChip>
+                </MudText>
+                
+                @if (ResetService.Duration.HasValue)
+                {
+                    <MudText Typo="Typo.body2" Class="mb-2">
+                        <strong>Duration:</strong> @ResetService.Duration.Value.ToString(@"mm\:ss")
+                    </MudText>
+                }
+                
+                @if (!string.IsNullOrEmpty(ResetService.ErrorMessage))
+                {
+                    <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">
+                        @ResetService.ErrorMessage
+                    </MudAlert>
+                }
+                
+                @if (_isRunning && ResetService.TotalSteps > 0)
+                {
+                    <MudDivider Class="my-3" />
+                    <MudText Typo="Typo.body2" Class="mb-2">
+                        Step @ResetService.CurrentStepNumber of @ResetService.TotalSteps: <strong>@ResetService.CurrentStep</strong>
+                    </MudText>
+                    <MudProgressLinear Color="Color.Primary" 
+                                      Value="@((double)ResetService.CurrentStepNumber / ResetService.TotalSteps * 100)" 
+                                      Size="Size.Medium" 
+                                      Class="mb-3" />
+                }
+            </MudCardContent>
+            <MudCardActions>
+                <MudButton Variant="Variant.Filled" 
+                          Color="Color.Error" 
+                          StartIcon="@Icons.Material.Filled.DeleteForever"
+                          OnClick="ShowResetConfirmation"
+                          Disabled="_isRunning"
+                          FullWidth="true">
+                    Reset Infrastructure
+                </MudButton>
+            </MudCardActions>
+        </MudCard>
+    </MudItem>
+</MudGrid>
+
+@code {
+    private bool _isRunning = false;
+    private PeriodicTimer? _pollingTimer;
+    private CancellationTokenSource? _cts;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _cts = new CancellationTokenSource();
+        _pollingTimer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+        _ = RunPollingLoopAsync();
+    }
+
+    private async Task ShowResetConfirmation()
+    {
+        IDialogReference? dialog = null;
+        
+        var parameters = new DialogParameters
+        {
+            { "ContentText", "This will DELETE ALL data including:\n• All blobs from storage\n• All Table Storage records (state + discovery)\n• All search indexes (will be recreated)\n\nType 'RESET' to confirm:" },
+            { "ButtonText", "Cancel" },
+            { "Color", Color.Error },
+            { "RequireText", "RESET" },
+            { "OnConfirm", EventCallback.Factory.Create(this, async () => 
+                {
+                    dialog?.Close(DialogResult.Ok(true));
+                    await StartReset();
+                })
+            },
+            { "OnCancel", EventCallback.Factory.Create(this, () => dialog?.Close(DialogResult.Cancel())) }
+        };
+
+        var options = new DialogOptions
+        {
+            CloseOnEscapeKey = true,
+            MaxWidth = MaxWidth.Small,
+            FullWidth = true
+        };
+
+        dialog = await DialogService.ShowAsync<ConfirmationDialog>("⚠️ Infrastructure Reset", parameters, options);
+        await dialog.Result;
+    }
+
+    private async Task StartReset()
+    {
+        try
+        {
+            _isRunning = true;
+            await ResetService.ExecuteResetAsync();
+        }
+        catch (Exception)
+        {
+            // Error will be captured in ResetService state
+        }
+    }
+
+    private async Task RunPollingLoopAsync()
+    {
+        try
+        {
+            while (await _pollingTimer!.WaitForNextTickAsync(_cts!.Token))
+            {
+                await InvokeAsync(async () =>
+                {
+                    UpdateRunningState();
+                    await InvokeAsync(StateHasChanged);
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Expected when component is disposed
+        }
+    }
+
+    private void UpdateRunningState()
+    {
+        _isRunning = ResetService.State == InfrastructureResetState.Running;
+        ResetService.UpdateDuration();
+    }
+
+    private Color GetStateColor()
+    {
+        return ResetService.State switch
+        {
+            InfrastructureResetState.Idle => Color.Default,
+            InfrastructureResetState.Running => Color.Warning,
+            InfrastructureResetState.Completed => Color.Success,
+            InfrastructureResetState.Failed => Color.Error,
+            _ => Color.Default
+        };
+    }
+    
+    private string MaskSecret(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return "Not configured";
+        
+        return "***";
+    }
+
+    private async Task TriggerScheduledJob()
+    {
+        try
+        {
+            await PipelineService.StartFullPipelineAsync(SchedulerService.ScheduledOptions);
+            Snackbar.Add("Scheduled pipeline execution started", Severity.Success);
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("already running"))
+        {
+            Snackbar.Add("Pipeline is already running", Severity.Warning);
+        }
+        catch (Exception ex)
+        {
+            Snackbar.Add($"Failed to start pipeline: {ex.Message}", Severity.Error);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _pollingTimer?.Dispose();
+    }
+}

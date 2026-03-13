@@ -1,0 +1,303 @@
+@page "/mcp"
+@rendermode InteractiveServer
+@using EvaluatiesConnector.Presentation.AdminPortal.Services
+@using System.Text.Json
+@inject McpServerService McpService
+@inject ISnackbar Snackbar
+@inject NavigationManager Navigation
+
+<PageTitle>MCP Server</PageTitle>
+
+<MudText Typo="Typo.h3" GutterBottom="true">MCP Server Management</MudText>
+<MudText Typo="Typo.body1" Class="mb-4">
+    Test and monitor the Model Context Protocol server integrated into this application
+</MudText>
+
+@* Status Bar *@
+<MudCard Class="mb-4" Elevation="2">
+    <MudCardContent>
+        <MudGrid>
+            <MudItem xs="12" sm="6" md="3">
+                <MudChip T="string" Color="@(_status?.IsHealthy == true ? Color.Success : Color.Error)" Icon="@Icons.Material.Filled.Circle">
+                    @(_status?.IsHealthy == true ? "Running" : "Offline")
+                </MudChip>
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudChip T="string" Color="Color.Info" Icon="@Icons.Material.Filled.Api">
+                    @_status?.Endpoint
+                </MudChip>
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudChip T="string" Color="Color.Default" Icon="@(_status?.ApiKeyRequired == true ? Icons.Material.Filled.Lock : Icons.Material.Filled.LockOpen)">
+                    API Key: @McpService.ApiKeyStatus
+                </MudChip>
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudChip T="string" Color="Color.Secondary" Icon="@Icons.Material.Filled.Build">
+                    @_status?.ToolCount tools
+                </MudChip>
+            </MudItem>
+        </MudGrid>
+        <MudDivider Class="my-3" />
+        <MudText Typo="Typo.body2" Color="Color.Default">
+            <strong>Server URL:</strong> <code style="background-color: var(--mud-palette-background-grey); padding: 2px 6px; border-radius: 3px;">@GetMcpUrl()</code>
+        </MudText>
+    </MudCardContent>
+</MudCard>
+
+<MudGrid>
+    @* Left Column: Test Controls *@
+    <MudItem xs="12" md="6">
+        <MudPaper Class="pa-4" Elevation="2">
+            <MudText Typo="Typo.h6" Class="mb-4">Connection Tests</MudText>
+            
+            <MudGrid>
+                <MudItem xs="12" sm="6">
+                    <MudButton Variant="Variant.Filled" 
+                              Color="Color.Primary" 
+                              FullWidth="true"
+                              OnClick="TestInitialize"
+                              Disabled="_isLoading"
+                              StartIcon="@Icons.Material.Filled.Power">
+                        Test Initialize
+                    </MudButton>
+                </MudItem>
+                <MudItem xs="12" sm="6">
+                    <MudButton Variant="Variant.Filled" 
+                              Color="Color.Primary" 
+                              FullWidth="true"
+                              OnClick="TestToolsList"
+                              Disabled="_isLoading"
+                              StartIcon="@Icons.Material.Filled.List">
+                        Test Tools List
+                    </MudButton>
+                </MudItem>
+            </MudGrid>
+
+            <MudDivider Class="my-4" />
+
+            <MudText Typo="Typo.h6" Class="mb-4">Tool Testing</MudText>
+            
+            <MudSelect T="string" 
+                      @bind-Value="_selectedTool" 
+                      Label="Select Tool"
+                      Variant="Variant.Outlined"
+                      Disabled="_isLoading"
+                      Class="mb-3">
+                <MudSelectItem T="string" Value="@("search")">Search Documents</MudSelectItem>
+                <MudSelectItem T="string" Value="@("discover")">Discover Evaluations</MudSelectItem>
+            </MudSelect>
+
+            @if (_selectedTool == "search")
+            {
+                <MudStack Spacing="3">
+                    <MudTextField @bind-Value="_searchQuery" 
+                                 Label="Search Query" 
+                                 Variant="Variant.Outlined"
+                                 Required="true"
+                                 HelperText="Enter text to search for in documents"
+                                 Disabled="_isLoading" />
+                    
+                    <MudNumericField @bind-Value="_topK" 
+                                    Label="Top K Results" 
+                                    Variant="Variant.Outlined"
+                                    Min="1"
+                                    Max="100"
+                                    HelperText="Number of results to return (1-100)"
+                                    Disabled="_isLoading" />
+                    
+                    <MudNumericField @bind-Value="_minScore" 
+                                    Label="Minimum Score (optional)" 
+                                    Variant="Variant.Outlined"
+                                    Min="0.0"
+                                    Max="1.0"
+                                    Step="0.01"
+                                    HelperText="Filter results by minimum similarity score"
+                                    Disabled="_isLoading"
+                                    Clearable="true" />
+                    
+                    <MudButton Variant="Variant.Filled" 
+                              Color="Color.Success" 
+                              FullWidth="true"
+                              OnClick="TestSearchTool"
+                              Disabled="_isLoading || string.IsNullOrWhiteSpace(_searchQuery)"
+                              StartIcon="@Icons.Material.Filled.Search">
+                        Execute Search
+                    </MudButton>
+                </MudStack>
+            }
+            else if (_selectedTool == "discover")
+            {
+                <MudStack Spacing="3">
+                    <MudNumericField @bind-Value="_discoverYear" 
+                                    Label="Year (optional)" 
+                                    Variant="Variant.Outlined"
+                                    Min="2000"
+                                    Max="2100"
+                                    HelperText="Filter evaluations by publication year"
+                                    Disabled="_isLoading"
+                                    Clearable="true" />
+                    
+                    <MudTextField @bind-Value="_discoverDepartment" 
+                                 Label="Department (optional)" 
+                                 Variant="Variant.Outlined"
+                                 HelperText="Filter by department name"
+                                 Disabled="_isLoading" />
+                    
+                    <MudNumericField @bind-Value="_discoverLimit" 
+                                    Label="Limit (optional)" 
+                                    Variant="Variant.Outlined"
+                                    Min="1"
+                                    Max="1000"
+                                    HelperText="Maximum number of results"
+                                    Disabled="_isLoading"
+                                    Clearable="true" />
+                    
+                    <MudButton Variant="Variant.Filled" 
+                              Color="Color.Success" 
+                              FullWidth="true"
+                              OnClick="TestDiscoverTool"
+                              Disabled="_isLoading"
+                              StartIcon="@Icons.Material.Filled.Explore">
+                        Execute Discover
+                    </MudButton>
+                </MudStack>
+            }
+        </MudPaper>
+    </MudItem>
+
+    @* Right Column: Results *@
+    <MudItem xs="12" md="6">
+        <MudPaper Class="pa-4" Elevation="2" Style="min-height: 400px;">
+            <MudText Typo="Typo.h6" Class="mb-4">Test Results</MudText>
+            
+            @if (_isLoading)
+            {
+                <MudProgressCircular Indeterminate="true" />
+            }
+            else if (_lastResult != null)
+            {
+                @if (_lastResult.Success)
+                {
+                    <MudAlert Severity="Severity.Success" Class="mb-3">
+                        ✓ Test successful
+                    </MudAlert>
+                }
+                else
+                {
+                    <MudAlert Severity="Severity.Error" Class="mb-3">
+                        ✗ Test failed
+                    </MudAlert>
+                }
+
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    <strong>Method:</strong> @_lastResult.Method
+                </MudText>
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    <strong>Status Code:</strong> @_lastResult.StatusCode
+                </MudText>
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    <strong>Response Time:</strong> @_lastResult.ResponseTime.TotalMilliseconds.ToString("F0")ms
+                </MudText>
+                <MudText Typo="Typo.body2" Class="mb-3">
+                    <strong>Timestamp:</strong> @_lastResult.Timestamp.ToLocalTime().ToString("HH:mm:ss")
+                </MudText>
+
+                <MudDivider Class="my-3" />
+
+                <MudText Typo="Typo.subtitle2" Class="mb-2">Response:</MudText>
+                <MudPaper Class="pa-3" Elevation="0" Style="background-color: #1e1e1e; max-height: 400px; overflow-y: auto; border-radius: 4px;">
+                    <pre style="margin: 0; white-space: pre-wrap; word-wrap: break-word; font-size: 0.875rem; font-family: 'Consolas', 'Monaco', 'Courier New', monospace; color: #d4d4d4; line-height: 1.5;">@_formattedResponse</pre>
+                </MudPaper>
+            }
+            else
+            {
+                <MudText Typo="Typo.body2" Color="Color.Secondary">
+                    No test results yet. Run a test to see results here.
+                </MudText>
+            }
+        </MudPaper>
+    </MudItem>
+</MudGrid>
+
+@code {
+    private McpServerStatus? _status;
+    private McpTestResult? _lastResult;
+    private bool _isLoading;
+    private string _formattedResponse = "";
+
+    // Tool selection
+    private string _selectedTool = "search";
+
+    // Search tool parameters
+    private string _searchQuery = "klimaat";
+    private int _topK = 5;
+    private double? _minScore;
+
+    // Discover tool parameters
+    private int? _discoverYear;
+    private string? _discoverDepartment;
+    private int? _discoverLimit;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _status = await McpService.GetStatusAsync();
+    }
+
+    private async Task TestInitialize()
+    {
+        _isLoading = true;
+        _lastResult = await McpService.TestInitializeAsync();
+        _formattedResponse = FormatJson(_lastResult.Response);
+        _isLoading = false;
+    }
+
+    private async Task TestToolsList()
+    {
+        _isLoading = true;
+        _lastResult = await McpService.TestToolsListAsync();
+        _formattedResponse = FormatJson(_lastResult.Response);
+        _isLoading = false;
+    }
+
+    private async Task TestSearchTool()
+    {
+        if (string.IsNullOrWhiteSpace(_searchQuery))
+        {
+            Snackbar.Add("Please enter a search query", Severity.Warning);
+            return;
+        }
+
+        _isLoading = true;
+        _lastResult = await McpService.TestSearchToolAsync(_searchQuery, _topK, _minScore);
+        _formattedResponse = FormatJson(_lastResult.Response);
+        _isLoading = false;
+    }
+
+    private async Task TestDiscoverTool()
+    {
+        _isLoading = true;
+        _lastResult = await McpService.TestDiscoverToolAsync(_discoverYear, _discoverDepartment, _discoverLimit);
+        _formattedResponse = FormatJson(_lastResult.Response);
+        _isLoading = false;
+    }
+
+    private string FormatJson(string json)
+    {
+        try
+        {
+            var jsonDoc = JsonDocument.Parse(json);
+            return JsonSerializer.Serialize(jsonDoc, new JsonSerializerOptions { WriteIndented = true });
+        }
+        catch
+        {
+            return json;
+        }
+    }
+
+    private string GetMcpUrl()
+    {
+        var baseUri = new Uri(Navigation.BaseUri);
+        return $"{baseUri.Scheme}://{baseUri.Authority}/api/mcp";
+    }
+}

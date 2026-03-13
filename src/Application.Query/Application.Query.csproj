@@ -1,0 +1,23 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+    <PropertyGroup>
+        <TargetFramework>net10.0</TargetFramework>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <Nullable>enable</Nullable>
+        <RootNamespace>EvaluatiesConnector.Application.Query</RootNamespace>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <PackageReference Include="Azure.Identity" Version="1.17.1"/>
+        <PackageReference Include="Azure.Search.Documents" Version="11.7.0"/>
+        <PackageReference Include="Microsoft.ApplicationInsights" Version="2.21.0"/>
+        <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.2"/>
+        <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.2"/>
+        <PackageReference Include="ModelContextProtocol" Version="0.7.0-preview.1"/>
+    </ItemGroup>
+
+    <ItemGroup>
+    <ProjectReference Include="..\Infrastructure.Azure\Infrastructure.Azure.csproj"/>
+    </ItemGroup>
+
+</Project>

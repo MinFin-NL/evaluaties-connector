@@ -1,0 +1,32 @@
+@using MudBlazor
+
+<MudDialog>
+    <DialogContent>
+        <MudText Style="white-space: pre-line;">@ContentText</MudText>
+        <MudTextField @bind-Value="_inputText" 
+                     Label="Confirmation Text" 
+                     Variant="Variant.Outlined" 
+                     Class="mt-4"
+                     Immediate="true" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => OnCancel.InvokeAsync())">@ButtonText</MudButton>
+        <MudButton Color="@Color" 
+                  Variant="Variant.Filled" 
+                  OnClick="@(() => OnConfirm.InvokeAsync())"
+                  Disabled="@(_inputText != RequireText)">
+            Confirm
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public string ContentText { get; set; } = string.Empty;
+    [Parameter] public string ButtonText { get; set; } = "Cancel";
+    [Parameter] public Color Color { get; set; } = Color.Primary;
+    [Parameter] public string RequireText { get; set; } = string.Empty;
+    [Parameter] public EventCallback OnConfirm { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private string _inputText = string.Empty;
+}

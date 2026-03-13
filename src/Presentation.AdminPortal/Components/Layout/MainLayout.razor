@@ -1,0 +1,66 @@
+﻿@inherits LayoutComponentBase
+@using EvaluatiesConnector.Presentation.AdminPortal.Services
+@inject AuthService AuthService
+@inject NavigationManager Navigation
+
+<MudThemeProvider Theme="@_theme" IsDarkMode="true" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudLayout>
+    <MudAppBar Elevation="1" Color="Color.Primary">
+        <MudIconButton Icon="@Icons.Material.Filled.Menu" Color="Color.Inherit" Edge="Edge.Start" OnClick="@ToggleDrawer" />
+        <MudText Typo="Typo.h6" Class="ml-3">EvaluatiesConnector Portal</MudText>
+        <MudSpacer />
+        <MudText Typo="Typo.body2">@DateTime.Now.ToString("dddd, d MMMM yyyy")</MudText>
+        @if (AuthService.IsAuthenticationEnabled)
+        {
+            <MudIconButton Icon="@Icons.Material.Filled.Logout" Color="Color.Inherit" OnClick="HandleLogout" title="Uitloggen" Class="ml-2" />
+        }
+    </MudAppBar>
+    
+    <MudDrawer @bind-Open="_drawerOpen" Elevation="2" ClipMode="DrawerClipMode.Always">
+        <NavMenu />
+    </MudDrawer>
+    
+    <MudMainContent Class="mt-4 px-4" Style="padding-bottom: 70vh; overflow-y: auto; max-height: calc(100vh - 64px);">
+        <MudContainer MaxWidth="MaxWidth.ExtraLarge">
+            @Body
+        </MudContainer>
+    </MudMainContent>
+</MudLayout>
+
+<TerminalPanel DrawerOpen="@_drawerOpen" />
+
+@code {
+    private bool _drawerOpen = true;
+    private MudBlazor.MudTheme _theme = new()
+    {
+        PaletteDark = new MudBlazor.PaletteDark()
+        {
+            Primary = "#01689B",        // Rijksoverheid blauw
+            Secondary = "#154273",      // Donkere variant
+            Info = "#007BC7",           // Info blauw
+            AppbarBackground = "#01689B",
+            DrawerBackground = "#252526",
+            Surface = "#2D2D30",
+            Background = "#1E1E1E",
+            BackgroundGray = "#252526",
+            TextPrimary = "#D4D4D4",
+            TextSecondary = "#9CA3AF",
+            Divider = "#3E3E42"
+        }
+    };
+
+    private void ToggleDrawer()
+    {
+        _drawerOpen = !_drawerOpen;
+    }
+
+    private async Task HandleLogout()
+    {
+        await AuthService.LogoutAsync();
+        Navigation.NavigateTo("/login", forceLoad: true);
+    }
+}

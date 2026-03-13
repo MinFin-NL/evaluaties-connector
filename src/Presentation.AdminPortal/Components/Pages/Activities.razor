@@ -1,0 +1,283 @@
+@page "/activities"
+@rendermode InteractiveServer
+@using EvaluatiesConnector.Domain.Models
+@using EvaluatiesConnector.Presentation.AdminPortal.Services
+@using MudBlazor
+@inject ActivityMonitorService ActivityMonitor
+
+<PageTitle>Activity Monitor</PageTitle>
+
+<MudText Typo="Typo.h3" GutterBottom="true">Activity Monitor</MudText>
+<MudText Typo="Typo.body1" Class="mb-4">
+    Pipeline execution logs from Table Storage
+</MudText>
+
+<MudCard Class="mb-4">
+    <MudCardContent>
+        <MudGrid>
+            <MudItem xs="12" sm="6" md="4">
+                <MudPaper Class="pa-3" Elevation="0" Style="background-color: var(--mud-palette-background-grey);">
+                    <MudText Typo="Typo.body2" Class="mb-1">Total Activities</MudText>
+                    <MudText Typo="Typo.h4">@_result?.TotalCount.ToString("N0")</MudText>
+                </MudPaper>
+            </MudItem>
+            <MudItem xs="12" sm="6" md="4">
+                <MudPaper Class="pa-3" Elevation="0" Style="background-color: var(--mud-palette-background-grey);">
+                    <MudText Typo="Typo.body2" Class="mb-1">Current Page</MudText>
+                    <MudText Typo="Typo.h4">@_currentPage / @_result?.TotalPages</MudText>
+                </MudPaper>
+            </MudItem>
+            <MudItem xs="12" sm="6" md="4">
+                <MudSelect T="string" 
+                           Value="_stageFilter"
+                           ValueChanged="OnFilterChanged"
+                           Label="Filter by Stage"
+                           Variant="Variant.Outlined"
+                           Clearable="true"
+                           OnClearButtonClick="ClearFilter"
+                           Disabled="_isLoading">
+                    <MudSelectItem T="string" Value="@PipelineStage.Discovery">Discovery</MudSelectItem>
+                    <MudSelectItem T="string" Value="@PipelineStage.Ingestion">Ingestion</MudSelectItem>
+                    <MudSelectItem T="string" Value="@PipelineStage.Extraction">Extraction</MudSelectItem>
+                    <MudSelectItem T="string" Value="@PipelineStage.Generation">Generation</MudSelectItem>
+                    <MudSelectItem T="string" Value="@PipelineStage.Indexing">Indexing</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+        </MudGrid>
+    </MudCardContent>
+</MudCard>
+
+@if (_result?.ErrorMessage != null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-4">@_result.ErrorMessage</MudAlert>
+}
+
+@if (_isLoading)
+{
+    <MudProgressLinear Indeterminate="true" Class="mb-4" />
+}
+
+@if (_result?.Activities.Any() == true)
+{
+    <MudTable Items="@_result.Activities" 
+              Dense="true" 
+              Hover="true" 
+              Breakpoint="Breakpoint.Sm"
+              Class="mb-4">
+        <HeaderContent>
+            <MudTh>Timestamp</MudTh>
+            <MudTh>Stage</MudTh>
+            <MudTh>Status</MudTh>
+            <MudTh>Duration</MudTh>
+            <MudTh>Items</MudTh>
+            <MudTh>Info</MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd DataLabel="Timestamp">
+                <MudText Typo="Typo.body2">@context.StartedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</MudText>
+            </MudTd>
+            <MudTd DataLabel="Stage">
+                <MudChip T="string" Size="Size.Small" Color="Color.Default">@context.Stage</MudChip>
+            </MudTd>
+            <MudTd DataLabel="Status">
+                <MudChip T="string" Size="Size.Small" Color="@GetStatusColor(context.Status)">@context.Status</MudChip>
+            </MudTd>
+            <MudTd DataLabel="Duration">
+                <MudText Typo="Typo.body2">@FormatDuration(context.DurationSeconds)</MudText>
+            </MudTd>
+            <MudTd DataLabel="Items">
+                @if (context.TotalItems > 0)
+                {
+                    <MudText Typo="Typo.body2">
+                        @context.ProcessedItems/@context.TotalItems
+                        @if (context.FailedItems > 0)
+                        {
+                            <text> (@context.FailedItems failed)</text>
+                        }
+                    </MudText>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2" Color="Color.Secondary">-</MudText>
+                }
+            </MudTd>
+            <MudTd DataLabel="Info">
+                @if (!string.IsNullOrWhiteSpace(context.ErrorMessage))
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Error" Style="max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="@context.ErrorMessage">
+                        @context.ErrorMessage
+                    </MudText>
+                }
+                else if (!string.IsNullOrWhiteSpace(context.Configuration))
+                {
+                    <MudText Typo="Typo.caption" Style="max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="@context.Configuration">
+                        @context.Configuration
+                    </MudText>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2" Color="Color.Secondary">-</MudText>
+                }
+            </MudTd>
+        </RowTemplate>
+    </MudTable>
+
+    <MudPagination Count="@_result.TotalPages" 
+                   Selected="@_currentPage" 
+                   SelectedChanged="OnPageChanged"
+                   BoundaryCount="1"
+                   MiddleCount="3"
+                   ShowFirstButton="true"
+                   ShowLastButton="true"
+                   Disabled="@_isLoading" />
+}
+else if (!_isLoading)
+{
+    <MudPaper Class="pa-8" Elevation="0">
+        <MudText Typo="Typo.body1" Align="Align.Center" Color="Color.Default">
+            No activities found
+        </MudText>
+    </MudPaper>
+}
+
+@* Activity Details Dialog *@
+<MudDialog @bind-Visible="_showDetailsDialog" Options="@_dialogOptions">
+    <TitleContent>
+        <MudText Typo="Typo.h6">Activity Details</MudText>
+    </TitleContent>
+    <DialogContent>
+        @if (_selectedActivity != null)
+        {
+            <MudStack Spacing="2">
+                <MudPaper Class="pa-3" Elevation="0" Style="background-color: var(--mud-palette-background-grey);">
+                    <MudText Typo="Typo.caption">Run ID</MudText>
+                    <MudText Typo="Typo.body2" Style="font-family: monospace;">@_selectedActivity.RunId</MudText>
+                </MudPaper>
+
+                <MudPaper Class="pa-3" Elevation="0" Style="background-color: var(--mud-palette-background-grey);">
+                    <MudText Typo="Typo.caption">Stage</MudText>
+                    <MudText Typo="Typo.body2">@_selectedActivity.Stage</MudText>
+                </MudPaper>
+
+                <MudPaper Class="pa-3" Elevation="0" Style="background-color: var(--mud-palette-background-grey);">
+                    <MudText Typo="Typo.caption">Started At</MudText>
+                    <MudText Typo="Typo.body2">@_selectedActivity.StartedAt.ToLocalTime().ToString("F")</MudText>
+                </MudPaper>
+
+                @if (_selectedActivity.CompletedAt.HasValue)
+                {
+                    <MudPaper Class="pa-3" Elevation="0" Style="background-color: var(--mud-palette-background-grey);">
+                        <MudText Typo="Typo.caption">Completed At</MudText>
+                        <MudText Typo="Typo.body2">@_selectedActivity.CompletedAt.Value.ToLocalTime().ToString("F")</MudText>
+                    </MudPaper>
+                }
+
+                <MudPaper Class="pa-3" Elevation="0" Style="background-color: var(--mud-palette-background-grey);">
+                    <MudText Typo="Typo.caption">Duration</MudText>
+                    <MudText Typo="Typo.body2">@FormatDuration(_selectedActivity.DurationSeconds)</MudText>
+                </MudPaper>
+
+                <MudPaper Class="pa-3" Elevation="0" Style="background-color: var(--mud-palette-background-grey);">
+                    <MudText Typo="Typo.caption">Status</MudText>
+                    <MudChip T="string" Color="@GetStatusColor(_selectedActivity.Status)">@_selectedActivity.Status</MudChip>
+                </MudPaper>
+
+                <MudPaper Class="pa-3" Elevation="0" Style="background-color: var(--mud-palette-background-grey);">
+                    <MudText Typo="Typo.caption">Items Processed</MudText>
+                    <MudText Typo="Typo.body2">@_selectedActivity.ProcessedItems out of @_selectedActivity.TotalItems</MudText>
+                </MudPaper>
+
+                @if (!string.IsNullOrWhiteSpace(_selectedActivity.ErrorMessage))
+                {
+                    <MudAlert Severity="Severity.Error">
+                        <MudText Typo="Typo.caption" Style="font-weight: 500;">Error Message</MudText>
+                        <MudText Typo="Typo.body2">@_selectedActivity.ErrorMessage</MudText>
+                    </MudAlert>
+                }
+            </MudStack>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => _showDetailsDialog = false)">Close</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private ActivityMonitorResult? _result;
+    private int _currentPage = 1;
+    private const int PageSize = 20;
+    private string? _stageFilter;
+    private bool _isLoading;
+    private bool _showDetailsDialog;
+    private PipelineActivity? _selectedActivity;
+    private DialogOptions _dialogOptions = new() { MaxWidth = MaxWidth.Medium, FullWidth = true };
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadActivitiesAsync();
+    }
+
+    private async Task LoadActivitiesAsync()
+    {
+        _isLoading = true;
+        StateHasChanged();
+
+        _result = await ActivityMonitor.GetActivitiesAsync(
+            _currentPage,
+            PageSize,
+            _stageFilter);
+
+        _isLoading = false;
+        StateHasChanged();
+    }
+
+    private async Task OnPageChanged(int page)
+    {
+        _currentPage = page;
+        await LoadActivitiesAsync();
+    }
+
+    private async Task OnFilterChanged(string? newFilter)
+    {
+        _stageFilter = newFilter;
+        _currentPage = 1;
+        await LoadActivitiesAsync();
+    }
+
+    private async Task ClearFilter()
+    {
+        _stageFilter = null;
+        _currentPage = 1;
+        await LoadActivitiesAsync();
+    }
+
+    private void ShowActivityDetails(PipelineActivity activity)
+    {
+        _selectedActivity = activity;
+        _showDetailsDialog = true;
+    }
+
+    private Color GetStatusColor(string status)
+    {
+        return status switch
+        {
+            "Success" => Color.Success,
+            "Failed" => Color.Error,
+            "Running" => Color.Info,
+            "Skipped" => Color.Warning,
+            _ => Color.Default
+        };
+    }
+
+    private string FormatDuration(double? seconds)
+    {
+        if (!seconds.HasValue) return "N/A";
+        
+        var duration = TimeSpan.FromSeconds(seconds.Value);
+        if (duration.TotalHours >= 1)
+            return $"{duration.TotalHours:F1}h";
+        if (duration.TotalMinutes >= 1)
+            return $"{duration.TotalMinutes:F1}m";
+        return $"{duration.TotalSeconds:F1}s";
+    }
+}
