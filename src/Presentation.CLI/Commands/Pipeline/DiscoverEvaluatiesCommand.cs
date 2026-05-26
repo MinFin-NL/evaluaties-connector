@@ -43,6 +43,11 @@ public static class DiscoverEvaluatiesCommand
             description: "Enable debug mode - saves discovered URLs to timestamped file in blob storage",
             getDefaultValue: () => false);
 
+        var metadataOnlyOption = new Option<bool>(
+            "--metadata-only",
+            description: "Update only metadata (title, chapter, year, etc.) without re-processing PDFs. Clears IndexedAt so sync picks up the changes.",
+            getDefaultValue: () => false);
+
         var command = new Command("discover",
             "Discover policy evaluations (beleidsevaluaties) from rijksfinancien.nl");
         command.AddOption(goldenOption);
@@ -51,8 +56,9 @@ public static class DiscoverEvaluatiesCommand
         command.AddOption(skipUnchangedOption);
         command.AddOption(forceFull);
         command.AddOption(debugOption);
+        command.AddOption(metadataOnlyOption);
 
-        command.SetHandler(async (useGolden, singleUrl, parallelism, skipUnchanged, forceFull, debug) =>
+        command.SetHandler(async (useGolden, singleUrl, parallelism, skipUnchanged, forceFull, debug, metadataOnly) =>
         {
             try
             {
@@ -62,6 +68,9 @@ public static class DiscoverEvaluatiesCommand
                     logger.LogWarning("--force-full overrides --skip-unchanged, disabling change detection");
                     skipUnchanged = false;
                 }
+
+                if (metadataOnly && forceFull)
+                    logger.LogWarning("--metadata-only with --force-full: metadata will be updated for all evaluations");
 
                 var storageService = await factory.CreateStorageServiceAsync();
                 var discovererLogger = loggerFactory.CreateLogger<EvaluationDiscoveryService>();
@@ -73,8 +82,9 @@ public static class DiscoverEvaluatiesCommand
                     UseGoldenUrls = useGolden,
                     SingleUrl = singleUrl,
                     MaxDegreeOfParallelism = parallelism,
-                    SkipUnchanged = skipUnchanged && !forceFull, // Override if force-full specified
-                    DebugMode = debug
+                    SkipUnchanged = skipUnchanged && !forceFull,
+                    DebugMode = debug,
+                    MetadataOnly = metadataOnly
                 };
 
                 var result = await discoverer.DiscoverAsync(options);
@@ -97,7 +107,7 @@ public static class DiscoverEvaluatiesCommand
                 logger.LogError(ex, "Fatal error during discovery");
                 Environment.Exit(1);
             }
-        }, goldenOption, singleUrlOption, parallelismOption, skipUnchangedOption, forceFull, debugOption);
+        }, goldenOption, singleUrlOption, parallelismOption, skipUnchangedOption, forceFull, debugOption, metadataOnlyOption);
 
         return command;
     }

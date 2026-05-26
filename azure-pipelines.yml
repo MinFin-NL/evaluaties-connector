@@ -16,6 +16,8 @@ variables:
     value: rg-fingpt-inno-d
   - name: MCP_CONTAINER_APP
     value: ca-evaluatiesconnector
+  - name: ADMIN_CONTAINER_APP
+    value: ca-evaluatiesconnector-admin
   - name: CONTAINER_APP_ENV
     value: cae-fingpt-inno-d
 
@@ -69,10 +71,10 @@ stages:
     dependsOn: Build
     jobs:
       - job: Deploy
-        displayName: Deploy MCP server
+        displayName: Deploy MCP server and Admin Portal
         steps:
           - task: AzureCLI@2
-            displayName: Deploy ca-evaluatiesconnector
+            displayName: Deploy ca-evaluatiesconnector (MCP)
             env:
               IMAGE_TAG: $(Build.SourceVersion)
               MCP_IMAGE: $(MCP_IMAGE)
@@ -95,25 +97,31 @@ stages:
                 ACR_USER=$(az acr credential show --name "$ACR_NAME" --query username -o tsv)
                 ACR_PASS=$(az acr credential show --name "$ACR_NAME" --query "passwords[0].value" -o tsv)
 
-                LATEST_REVISION=$(az containerapp show \
+                EXISTS=$(az containerapp show \
                   --name "$MCP_CONTAINER_APP" \
                   --resource-group "$RESOURCE_GROUP" \
-                  --query "properties.latestRevisionName" -o tsv 2>/dev/null)
+                  --query "name" -o tsv 2>/dev/null)
 
-                if [ -z "$LATEST_REVISION" ]; then
-                  echo "First deployment — configuring container app from scratch"
-                  az containerapp update \
+                if [ -z "$EXISTS" ]; then
+                  echo "First deployment — creating container app from scratch"
+                  az containerapp create \
                     --name "$MCP_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
+                    --environment "$CONTAINER_APP_ENV" \
                     --image "$ACR_LOGIN_SERVER/$MCP_IMAGE:$IMAGE_TAG" \
                     --registry-server "$ACR_LOGIN_SERVER" \
                     --registry-username "$ACR_USER" \
                     --registry-password "$ACR_PASS" \
-                    --set-env-vars \
+                    --ingress external \
+                    --target-port 8080 \
+                    --transport http \
+                    --cpu 0.5 --memory 1.0Gi \
+                    --min-replicas 1 --max-replicas 2 \
+                    --env-vars \
                       "Authentication__Mcp__Enabled=true" \
                       "Authentication__Mcp__ApiKey=secretref:mcp-api-key" \
                       "ASPNETCORE_ENVIRONMENT=Development" \
-                      "Azure__OpenAI__Endpoint=https://oai-fingpt-inno-a-sdc.openai.azure.com/" \
+                      "Azure__OpenAI__Endpoint=https://oai-fingpt-inno-d-sdc.openai.azure.com/" \
                       "Azure__OpenAI__EmbeddingDeploymentName=text-embedding-3-large" \
                       "Azure__OpenAI__ApiKey=secretref:openai-api-key" \
                       "Azure__Search__Endpoint=https://src-azml-inno-swc.search.windows.net" \
@@ -137,16 +145,7 @@ stages:
                       "search-api-key=$SEARCH_API_KEY" \
                       "document-intelligence-api-key=$DOCUMENT_INTELLIGENCE_API_KEY" \
                       "text-analytics-api-key=$TEXT_ANALYTICS_API_KEY" \
-                      "storage-connection-string=$STORAGE_CONNECTION_STRING" \
-                    --cpu 0.5 --memory 1.0Gi \
-                    --min-replicas 1 --max-replicas 2
-
-                  az containerapp ingress enable \
-                    --name "$MCP_CONTAINER_APP" \
-                    --resource-group "$RESOURCE_GROUP" \
-                    --type external \
-                    --target-port 8080 \
-                    --transport http
+                      "storage-connection-string=$STORAGE_CONNECTION_STRING"
                 else
                   echo "Updating existing deployment"
                   az containerapp update \
@@ -160,3 +159,89 @@ stages:
                   --resource-group "$RESOURCE_GROUP" \
                   --query "properties.configuration.ingress.fqdn" -o tsv)
                 echo "##[section]MCP endpoint ready: https://$FQDN/mcp"
+
+          - task: AzureCLI@2
+            displayName: Deploy ca-evaluatiesconnector-admin (Admin Portal)
+            env:
+              IMAGE_TAG: $(Build.SourceVersion)
+              ADMIN_IMAGE: $(ADMIN_IMAGE)
+              ADMIN_CONTAINER_APP: $(ADMIN_CONTAINER_APP)
+              RESOURCE_GROUP: $(RESOURCE_GROUP)
+              CONTAINER_APP_ENV: $(CONTAINER_APP_ENV)
+              OPENAI_API_KEY: $(OPENAI_API_KEY)
+              SEARCH_API_KEY: $(SEARCH_API_KEY)
+              DOCUMENT_INTELLIGENCE_API_KEY: $(DOCUMENT_INTELLIGENCE_API_KEY)
+              TEXT_ANALYTICS_API_KEY: $(TEXT_ANALYTICS_API_KEY)
+              STORAGE_CONNECTION_STRING: $(STORAGE_CONNECTION_STRING)
+            inputs:
+              azureSubscription: $(AZURE_SERVICE_CONNECTION)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                ACR_LOGIN_SERVER=$(az acr list --resource-group "$RESOURCE_GROUP" --query "[0].loginServer" -o tsv)
+                ACR_NAME="${ACR_LOGIN_SERVER%%.*}"
+                ACR_USER=$(az acr credential show --name "$ACR_NAME" --query username -o tsv)
+                ACR_PASS=$(az acr credential show --name "$ACR_NAME" --query "passwords[0].value" -o tsv)
+
+                MCP_FQDN=$(az containerapp show \
+                  --name ca-evaluatiesconnector \
+                  --resource-group "$RESOURCE_GROUP" \
+                  --query "properties.configuration.ingress.fqdn" -o tsv)
+
+                EXISTS=$(az containerapp show \
+                  --name "$ADMIN_CONTAINER_APP" \
+                  --resource-group "$RESOURCE_GROUP" \
+                  --query "name" -o tsv 2>/dev/null)
+
+                if [ -z "$EXISTS" ]; then
+                  echo "First deployment — creating Admin Portal container app"
+                  az containerapp create \
+                    --name "$ADMIN_CONTAINER_APP" \
+                    --resource-group "$RESOURCE_GROUP" \
+                    --environment "$CONTAINER_APP_ENV" \
+                    --image "$ACR_LOGIN_SERVER/$ADMIN_IMAGE:$IMAGE_TAG" \
+                    --registry-server "$ACR_LOGIN_SERVER" \
+                    --registry-username "$ACR_USER" \
+                    --registry-password "$ACR_PASS" \
+                    --ingress external \
+                    --target-port 8080 \
+                    --transport http \
+                    --cpu 0.5 --memory 1.0Gi \
+                    --min-replicas 1 --max-replicas 1 \
+                    --env-vars \
+                      "ASPNETCORE_ENVIRONMENT=Development" \
+                      "McpServer__Url=https://$MCP_FQDN" \
+                      "Azure__OpenAI__Endpoint=https://oai-fingpt-inno-d-sdc.openai.azure.com/" \
+                      "Azure__OpenAI__EmbeddingDeploymentName=text-embedding-3-large" \
+                      "Azure__OpenAI__ApiKey=secretref:openai-api-key" \
+                      "Azure__Search__Endpoint=https://src-azml-inno-swc.search.windows.net" \
+                      "Azure__Search__EvaluatiesIndexName=beleidsevaluaties-evaluaties-v1" \
+                      "Azure__Search__DocumentsIndexName=beleidsevaluaties-documents-v1" \
+                      "Azure__Search__ApiKey=secretref:search-api-key" \
+                      "Azure__DocumentIntelligence__Endpoint=https://di-fingpt-inno-d-002.cognitiveservices.azure.com/" \
+                      "Azure__DocumentIntelligence__ApiKey=secretref:document-intelligence-api-key" \
+                      "Azure__TextAnalytics__Endpoint=https://lang-azml-inno-d.cognitiveservices.azure.com/" \
+                      "Azure__TextAnalytics__ApiKey=secretref:text-analytics-api-key" \
+                      "Azure__Storage__ConnectionString=secretref:storage-connection-string" \
+                      "Azure__Storage__MetadataTableName=Evaluations" \
+                      "Azure__Storage__PipelineContainer=rijksfinancien-beleidsevaluaties-data" \
+                      "Scheduler__Enabled=false" \
+                    --secrets \
+                      "openai-api-key=$OPENAI_API_KEY" \
+                      "search-api-key=$SEARCH_API_KEY" \
+                      "document-intelligence-api-key=$DOCUMENT_INTELLIGENCE_API_KEY" \
+                      "text-analytics-api-key=$TEXT_ANALYTICS_API_KEY" \
+                      "storage-connection-string=$STORAGE_CONNECTION_STRING"
+                else
+                  echo "Updating existing Admin Portal deployment"
+                  az containerapp update \
+                    --name "$ADMIN_CONTAINER_APP" \
+                    --resource-group "$RESOURCE_GROUP" \
+                    --image "$ACR_LOGIN_SERVER/$ADMIN_IMAGE:$IMAGE_TAG"
+                fi
+
+                FQDN=$(az containerapp show \
+                  --name "$ADMIN_CONTAINER_APP" \
+                  --resource-group "$RESOURCE_GROUP" \
+                  --query "properties.configuration.ingress.fqdn" -o tsv)
+                echo "##[section]Admin Portal ready: https://$FQDN"

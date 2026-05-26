@@ -284,11 +284,12 @@ public class DiscoverEvaluatiesExecutor
             filterParts.Add($"search.in(researchType, '{typeList}', '|')");
         }
 
-        // Ministry filter - exact match on chapter field
+        // Ministry filter - phrase search on chapter field (contains, not exact match)
+        // Some evaluaties list multiple chapters in one string, so eq would miss them
         if (ministry.HasValue)
         {
-            var ministryName = ministry.Value.GetDisplayName().Replace("'", "''");
-            filterParts.Add($"chapter eq '{ministryName}'");
+            var ministryName = ministry.Value.GetDisplayName().Replace("'", "''").Replace("\"", "\\\"");
+            filterParts.Add($"search.ismatch('\"{ministryName}\"', 'chapter', 'full', 'any')");
         }
 
         if (filterParts.Count > 0)

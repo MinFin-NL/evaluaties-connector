@@ -57,4 +57,12 @@ public class DiscoveryOptions
     ///     Useful for diagnosing inconsistent URL counts between runs.
     /// </summary>
     public bool DebugMode { get; set; } = false;
+
+    /// <summary>
+    ///     Update only metadata fields (title, chapter, status, year, departments) without
+    ///     resetting pipeline timestamps (IngestedAt, ExtractedAt, GeneratedAt).
+    ///     Only IndexedAt is cleared so sync picks up the updated metadata.
+    ///     Use this to fix metadata issues (e.g. encoding bugs) without re-processing PDFs.
+    /// </summary>
+    public bool MetadataOnly { get; set; } = false;
 }

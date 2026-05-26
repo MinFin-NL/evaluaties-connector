@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -121,9 +121,11 @@ public class EvaluationDiscoveryService
             await CrawlInParallelAsync(urlsToCrawl, options, result, cancellationToken);
 
         result.EndTime = _clock.UtcNow.DateTime;
-        
+
         // Detect deletions: compare discovered IDs vs existing state files
-        await DetectAndMarkDeletionsAsync(result);
+        // Skip in metadata-only mode: we're not doing a full crawl so deletion detection would give false positives
+        if (!options.MetadataOnly)
+            await DetectAndMarkDeletionsAsync(result);
         
         PrintCrawlSummary(result);
 
@@ -266,6 +268,39 @@ public class EvaluationDiscoveryService
                 return;
             }
             
+            // Metadata-only mode: update metadata fields without resetting pipeline timestamps
+            if (options.MetadataOnly)
+            {
+                var stateToUpdate = existingState ?? await LoadIngestionStateAsync(evaluationId);
+                if (stateToUpdate != null)
+                {
+                    stateToUpdate.Title = document.Title;
+                    stateToUpdate.AdditionalInfo = document.AdditionalInfo;
+                    stateToUpdate.SourceUrl = document.SourceUrl;
+                    stateToUpdate.ResearchType = document.ResearchType;
+                    stateToUpdate.CompletionYear = document.CompletionYear;
+                    stateToUpdate.Departments = document.Departments;
+                    stateToUpdate.Chapter = document.Chapter;
+                    stateToUpdate.ContentHash = document.ContentHash;
+                    stateToUpdate.Language = document.Language;
+                    stateToUpdate.CrawledAt = document.CrawledAt;
+                    // Only clear IndexedAt so sync picks up the updated metadata
+                    // IngestedAt, ExtractedAt, GeneratedAt are preserved → no PDF re-processing
+                    stateToUpdate.IndexedAt = null;
+                    await SaveIngestionStateAsync(stateToUpdate, document);
+                    _logger.LogInformation("Updated metadata: {Title}", document.Title);
+                }
+                else
+                {
+                    // New evaluation with no prior state: save normally
+                    await SaveCrawledDocumentStructuredAsync(document);
+                    _logger.LogInformation("New evaluation (metadata-only): {Title}", document.Title);
+                }
+
+                lock (result.SuccessfulDocuments) { result.SuccessfulDocuments.Add(document); }
+                return;
+            }
+
             // Change detection logic (only if enabled)
             if (options.SkipUnchanged && existingState != null)
             {
@@ -723,6 +758,50 @@ public class EvaluationDiscoveryService
             .ToList();
     }
 
+    /// <summary>
+    ///     Decodes HTTP response bytes to a string with correct encoding.
+    ///     Checks Content-Type header and meta charset first. If UTF-8 decoding
+    ///     produces replacement characters (U+FFFD), retries with Windows-1252 —
+    ///     this fixes diacritics (ë, ï, etc.) on sites that declare UTF-8 but
+    ///     serve legacy Windows-1252 bytes for older content.
+    /// </summary>
+    private static string DecodeContent(byte[] bytes, HttpResponseMessage response)
+    {
+        const char replacementChar = '\uFFFD';
+
+        // 1. Try declared charset from Content-Type header
+        var charSet = response.Content.Headers.ContentType?.CharSet;
+        if (!string.IsNullOrEmpty(charSet))
+        {
+            try
+            {
+                var declared = Encoding.GetEncoding(charSet).GetString(bytes);
+                if (!declared.Contains(replacementChar)) return declared;
+            }
+            catch { }
+        }
+
+        // 2. Scan first 4 KB for meta charset (always ASCII, safe to read as ASCII)
+        var preview = Encoding.ASCII.GetString(bytes, 0, Math.Min(bytes.Length, 4096));
+        var match = Regex.Match(preview, @"charset=['""]?([^'""\s;>]+)", RegexOptions.IgnoreCase);
+        if (match.Success)
+        {
+            try
+            {
+                var meta = Encoding.GetEncoding(match.Groups[1].Value).GetString(bytes);
+                if (!meta.Contains(replacementChar)) return meta;
+            }
+            catch { }
+        }
+
+        // 3. Try UTF-8; if it produces replacement chars fall back to Windows-1252
+        var utf8 = Encoding.UTF8.GetString(bytes);
+        if (!utf8.Contains(replacementChar)) return utf8;
+
+        // Windows-1252 maps every byte 0x00-0xFF so never produces replacement chars
+        return Encoding.GetEncoding("windows-1252").GetString(bytes);
+    }
+
     private async Task<CrawledDocument?> CrawlPageAsync(string url, string baseUrl)
     {
         try
@@ -730,7 +809,8 @@ public class EvaluationDiscoveryService
             var response = await _httpClient.GetAsync(url);
             response.EnsureSuccessStatusCode();
 
-            var content = await response.Content.ReadAsStringAsync();
+            var bytes = await response.Content.ReadAsByteArrayAsync();
+            var content = DecodeContent(bytes, response);
             var doc = new HtmlDocument();
             doc.LoadHtml(content);
 
