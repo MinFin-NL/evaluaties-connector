@@ -80,8 +80,16 @@ public class EvaluationSyncService
         }
 
         // Separate into: to-sync, to-delete
+        // Re-sync when: never indexed, a full re-sync was requested, OR the metadata
+        // was edited after it was last indexed (ParsedAt > IndexedAt). The last case
+        // ensures metadata-only changes in Table Storage (e.g. backfilled chapter,
+        // completionYear, status) actually propagate to the search index — previously
+        // they were silently skipped because IndexedAt was already set.
         var toSync = allStates
-            .Where(s => !s.DeletedAt.HasValue && (!s.IndexedAt.HasValue || options.ForceFull))
+            .Where(s => !s.DeletedAt.HasValue && (
+                !s.IndexedAt.HasValue
+                || options.ForceFull
+                || (s.ParsedAt.HasValue && s.ParsedAt.Value > s.IndexedAt.Value)))
             .ToList();
         
         var toDelete = allStates
