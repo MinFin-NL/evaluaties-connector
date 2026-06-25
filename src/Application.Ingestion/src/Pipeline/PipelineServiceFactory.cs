@@ -209,7 +209,18 @@ public class PipelineServiceFactory
     {
         var storageService = await CreateStorageServiceAsync();
         var logger = _loggerFactory.CreateLogger<EvaluationSyncService>();
-        
-        return new EvaluationSyncService(storageService, _config, logger);
+
+        // Embedding service is optional: when OpenAI isn't configured the sync still runs,
+        // it just indexes metadata without the contentVector used for semantic discovery.
+        OpenAIEmbeddingService? embeddingService = null;
+        var embeddingValidation = OpenAIEmbeddingService.Validate(_config);
+        if (embeddingValidation.IsValid)
+            embeddingService = CreateEmbeddingService();
+        else
+            logger.LogWarning(
+                "OpenAI embedding service not configured ({Reason}) - metadata will be synced without vectors",
+                embeddingValidation.ErrorMessage);
+
+        return new EvaluationSyncService(storageService, _config, logger, embeddingService);
     }
 }

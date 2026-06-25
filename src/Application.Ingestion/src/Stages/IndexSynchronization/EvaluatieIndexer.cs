@@ -73,7 +73,9 @@ public class EvaluationIndexingService
 
         // Initialize embedding service if configured
         OpenAIEmbeddingService? embeddingService = null;
-        var embeddingModel = _config["Azure:OpenAI:EmbeddingModel"];
+        // Canonical config key used everywhere else is EmbeddingDeploymentName; the old
+        // "EmbeddingModel" key was never set, so this path silently skipped embeddings.
+        var embeddingModel = _config["Azure:OpenAI:EmbeddingDeploymentName"];
 
         var openAIEndpoint = _config["Azure:OpenAI:Endpoint"];
         var openAIApiKey = _config["Azure:OpenAI:ApiKey"];

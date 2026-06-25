@@ -23,15 +23,18 @@ public class EvaluationSyncService
     private readonly ILogger<EvaluationSyncService> _logger;
     private readonly SearchClient _documentsClient;
     private readonly SearchClient _evaluatiesClient;
+    private readonly OpenAIEmbeddingService? _embeddingService;
 
     public EvaluationSyncService(
         EvaluationStorageService storageService,
         IConfiguration config,
-        ILogger<EvaluationSyncService> logger)
+        ILogger<EvaluationSyncService> logger,
+        OpenAIEmbeddingService? embeddingService = null)
     {
         _storageService = storageService;
         _config = config;
         _logger = logger;
+        _embeddingService = embeddingService;
 
         // Initialize Azure Search clients
         var searchEndpoint = config["Azure:Search:Endpoint"];
@@ -411,29 +414,51 @@ public class EvaluationSyncService
         }
 
         // Build metadata document
-        var metadataDoc = new
+        var metadataDoc = new SearchDocument
         {
-            id = state.EvaluationId,
-            title = state.Title ?? state.EvaluationId,
-            status = state.Status,
-            researchType = state.ResearchType,
-            completionYear = state.CompletionYear,
-            departments = state.Departments,
-            chapter = state.Chapter,
-            contentHash = state.ContentHash,
-            sourceUrl = state.SourceUrl,
-            additionalInfo = state.AdditionalInfo,
-            crawledAt = state.CrawledAt ?? DateTime.UtcNow,
-            parsedAt = state.ParsedAt ?? DateTime.UtcNow,
-            artifacts = artifactNames.ToArray(),
-            parsedDocumentUrls = parsedDocumentUrls.ToArray(),
-            language = state.Language ?? "nl",
-            indexedAt = DateTime.UtcNow
+            ["id"] = state.EvaluationId,
+            ["title"] = state.Title ?? state.EvaluationId,
+            ["status"] = state.Status,
+            ["researchType"] = state.ResearchType,
+            ["completionYear"] = state.CompletionYear,
+            ["departments"] = state.Departments,
+            ["chapter"] = state.Chapter,
+            ["contentHash"] = state.ContentHash,
+            ["sourceUrl"] = state.SourceUrl,
+            ["additionalInfo"] = state.AdditionalInfo,
+            ["crawledAt"] = state.CrawledAt ?? DateTime.UtcNow,
+            ["parsedAt"] = state.ParsedAt ?? DateTime.UtcNow,
+            ["artifacts"] = artifactNames.ToArray(),
+            ["parsedDocumentUrls"] = parsedDocumentUrls.ToArray(),
+            ["language"] = state.Language ?? "nl",
+            ["indexedAt"] = DateTimeOffset.UtcNow
         };
+
+        // Generate the metadata embedding so semantic discovery on the evaluaties index works.
+        // Without this the contentVector field stays empty and any conceptual query whose literal
+        // token isn't in the title/additionalInfo returns nothing from the metadata index.
+        if (_embeddingService != null &&
+            (!string.IsNullOrWhiteSpace(state.Title) || !string.IsNullOrWhiteSpace(state.AdditionalInfo)))
+        {
+            try
+            {
+                var textToEmbed = string.IsNullOrWhiteSpace(state.AdditionalInfo)
+                    ? state.Title
+                    : $"{state.Title}\n\n{state.AdditionalInfo}";
+
+                var embedding = await _embeddingService.GenerateEmbeddingAsync(textToEmbed!, ct);
+                metadataDoc["contentVector"] = embedding;
+                metadataDoc["embeddingModel"] = _embeddingService.GetModelName();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to generate metadata embedding for {EvalId} - indexing without vector", state.EvaluationId);
+            }
+        }
 
         var batch = IndexDocumentsBatch.Upload(new[] { metadataDoc });
         await _evaluatiesClient.IndexDocumentsAsync(batch, cancellationToken: ct);
-        _logger.LogInformation("Indexed metadata for {EvalId} with {UrlCount} analyzed document URLs", 
+        _logger.LogInformation("Indexed metadata for {EvalId} with {UrlCount} analyzed document URLs",
             state.EvaluationId, parsedDocumentUrls.Count);
     }
 }

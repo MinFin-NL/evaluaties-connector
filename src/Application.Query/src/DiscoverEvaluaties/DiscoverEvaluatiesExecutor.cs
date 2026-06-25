@@ -198,14 +198,27 @@ public class DiscoverEvaluatiesExecutor
                 yearFilter,
                 options.Ministry);
 
+            // Collapse duplicate records for the same evaluation. A subset of evaluations was
+            // seeded from a secondary source under a "local-database-" id alongside the portal
+            // record with the canonical slug id, producing two near-identical hits. Prefer the
+            // portal record (canonical id, has parsed content) and drop the seed twin.
+            var dedupedResults = Deduplicate(filteredResults);
+
+            if (dedupedResults.Count != filteredResults.Count)
+            {
+                _logger.LogInformation(
+                    "Deduplicated {Before} -> {After} results (collapsed seed/portal twins)",
+                    filteredResults.Count, dedupedResults.Count);
+            }
+
             _logger.LogInformation(
-                "Discovery completed. Found {Count} evaluaties", 
-                filteredResults.Count);
+                "Discovery completed. Found {Count} evaluaties",
+                dedupedResults.Count);
 
             return new DiscoverEvaluatiesResult
             {
-                Evaluaties = filteredResults,
-                TotalCount = filteredResults.Count
+                Evaluaties = dedupedResults,
+                TotalCount = dedupedResults.Count
             };
         }
         catch (Exception ex)
@@ -306,17 +319,21 @@ public class DiscoverEvaluatiesExecutor
         // Add vector search if embedding provided
         if (embedding.HasValue)
         {
+            // KNN caps how many ranked neighbours come back. The metadata index is small
+            // (~1600 docs), so a low cap would silently truncate filtered enumeration (e.g.
+            // a single ministry+year cohort can exceed 50). 200 keeps results both complete
+            // and semantically ranked for realistic filters, while Size=1000 bounds the total.
             var vectorQuery = new VectorizedQuery(embedding.Value.ToArray())
             {
-                KNearestNeighborsCount = 50,  // Increased from 30
+                KNearestNeighborsCount = 200,
                 Fields = { "contentVector" }
             };
-            
+
             searchOptions.VectorSearch = new VectorSearchOptions
             {
                 Queries = { vectorQuery }
             };
-            
+
             _logger.LogDebug("Added vector search for metadata discovery");
         }
 
@@ -333,8 +350,8 @@ public class DiscoverEvaluatiesExecutor
         }
 
         var response = await _searchClient.SearchAsync<AzureMetadataDocument>(
-            searchText, 
-            searchOptions, 
+            searchText,
+            searchOptions,
             cancellationToken);
 
         var results = new List<EvaluatieMetadata>();
@@ -344,7 +361,82 @@ public class DiscoverEvaluatiesExecutor
         }
 
         _logger.LogInformation("Metadata search returned {Count} results (after server-side filtering)", results.Count);
+
+        // Filter-only fallback for enumeration queries.
+        // A hybrid (keyword + vector) search only returns documents that *match the query*;
+        // the structured filters merely restrict the candidate set. So a conceptual query
+        // ("fiscaliteit") whose literal token isn't in the sparse metadata text - and whose
+        // vector neighbours are empty when the metadata index has no embeddings - yields 0,
+        // even though dozens of documents satisfy the year/ministry/type filter. In that case
+        // re-run as a pure filter enumeration (search="*", no vector) so "which evaluations
+        // match <filters>" stays complete instead of collapsing onto the year-unfiltered
+        // content search. Once metadata embeddings are populated the hybrid search returns
+        // ranked matches and this fallback no longer fires.
+        if (results.Count == 0 && !string.IsNullOrEmpty(searchOptions.Filter) && searchText != "*")
+        {
+            _logger.LogInformation(
+                "Metadata search returned 0 with filters present - falling back to filter-only enumeration");
+
+            var fallbackOptions = new SearchOptions
+            {
+                Size = 1000,
+                IncludeTotalCount = false,
+                Filter = searchOptions.Filter
+            };
+            foreach (var field in fieldsToSelect)
+            {
+                fallbackOptions.Select.Add(field);
+            }
+
+            var fallbackResponse = await _searchClient.SearchAsync<AzureMetadataDocument>(
+                "*",
+                fallbackOptions,
+                cancellationToken);
+
+            await foreach (var result in fallbackResponse.Value.GetResultsAsync())
+            {
+                results.Add(MapToEvaluatieMetadata(result.Document));
+            }
+
+            _logger.LogInformation("Filter-only fallback returned {Count} results", results.Count);
+        }
+
         return results;
+    }
+
+    // Records seeded from the secondary source carry this id prefix in front of the
+    // canonical portal slug (e.g. "local-database-ibo-huursector" vs "ibo-huursector").
+    private const string SeedIdPrefix = "local-database-";
+
+    /// <summary>
+    /// Collapse duplicate records that refer to the same evaluation.
+    /// Two records describe the same evaluation when their ids match after stripping the
+    /// secondary-source prefix. The portal record (canonical id, parsed documents/artifacts)
+    /// is preferred over the seed twin. Records without a twin are returned unchanged, so the
+    /// many seed-only evaluations that have no portal counterpart are never dropped.
+    /// </summary>
+    private static List<EvaluatieMetadata> Deduplicate(IEnumerable<EvaluatieMetadata> results)
+    {
+        static string CanonicalKey(EvaluatieMetadata m)
+        {
+            var id = m.Id ?? string.Empty;
+            if (id.StartsWith(SeedIdPrefix, StringComparison.OrdinalIgnoreCase))
+                id = id[SeedIdPrefix.Length..];
+            return id.ToLowerInvariant();
+        }
+
+        static bool IsSeedRecord(EvaluatieMetadata m) =>
+            (m.Id ?? string.Empty).StartsWith(SeedIdPrefix, StringComparison.OrdinalIgnoreCase);
+
+        return results
+            .GroupBy(CanonicalKey)
+            .Select(group => group
+                // Prefer the portal record over the seed twin, then the richer record.
+                .OrderBy(m => IsSeedRecord(m) ? 1 : 0)
+                .ThenByDescending(m => m.ParsedDocumentUrls?.Count ?? 0)
+                .ThenByDescending(m => m.Artifacts?.Count ?? 0)
+                .First())
+            .ToList();
     }
 
     /// <summary>
