@@ -284,11 +284,16 @@ public class DiscoverEvaluatiesExecutor
             filterParts.Add($"search.in(researchType, '{typeList}', '|')");
         }
 
-        // Ministry filter - phrase search on chapter field (contains, not exact match)
-        // Some evaluaties list multiple chapters in one string, so eq would miss them
+        // Ministry filter - phrase search on chapter field (contains, not exact match).
+        // Some evaluaties list multiple chapters in one string, so eq would miss them.
+        // We match on the budget-chapter term (e.g. "IX Financiën") rather than the full
+        // display name so short variants ("IX Financiën" vs "IX Financiën en Nationale Schuld")
+        // and multi-chapter strings are all matched. NOTE: 'chapter' must be a searchable
+        // field for search.ismatch to work (it is in the evaluaties index, but NOT in the
+        // documents index - see SearchDocumentsExecutor for that path).
         if (ministry.HasValue)
         {
-            var ministryName = ministry.Value.GetDisplayName().Replace("'", "''").Replace("\"", "\\\"");
+            var ministryName = ministry.Value.GetChapterMatchTerm().Replace("'", "''").Replace("\"", "\\\"");
             filterParts.Add($"search.ismatch('\"{ministryName}\"', 'chapter', 'full', 'any')");
         }
 
@@ -379,12 +384,14 @@ public class DiscoverEvaluatiesExecutor
                 r.CompletionYear.HasValue && yearFilter.Matches(r.CompletionYear.Value));
         }
 
-        // Ministry filter (partial matching - case-insensitive contains)
+        // Ministry filter (partial matching - case-insensitive contains).
+        // Use the budget-chapter match term (e.g. "IX Financiën") so it stays consistent
+        // with the server-side search.ismatch filter and tolerates short/multi-chapter values.
         if (ministry.HasValue)
         {
-            var ministryName = ministry.Value.GetDisplayName();
-            filtered = filtered.Where(r => 
-                r.Chapter != null && 
+            var ministryName = ministry.Value.GetChapterMatchTerm();
+            filtered = filtered.Where(r =>
+                r.Chapter != null &&
                 r.Chapter.Contains(ministryName, StringComparison.OrdinalIgnoreCase));
         }
 

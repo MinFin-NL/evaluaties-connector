@@ -17,13 +17,22 @@ namespace EvaluatiesConnector.Application.Query.SearchDocuments;
 /// </summary>
 public class SearchDocumentsExecutor
 {
+    // Sentinel returned by the ministry-filter builder when the ministry resolves to
+    // zero evaluaties: the search must then return no results (not fall back to a broad search).
+    private const string NoMinistryMatchSentinel = "__NO_MINISTRY_MATCH__";
+
     private readonly SearchClient _searchClient;
+    private readonly SearchClient? _evaluatiesClient;
     private readonly ILogger<SearchDocumentsExecutor> _logger;
 
-    public SearchDocumentsExecutor(SearchClient searchClient, ILogger<SearchDocumentsExecutor> logger)
+    public SearchDocumentsExecutor(
+        SearchClient searchClient,
+        ILogger<SearchDocumentsExecutor> logger,
+        SearchClient? evaluatiesClient = null)
     {
         _searchClient = searchClient;
         _logger = logger;
+        _evaluatiesClient = evaluatiesClient;
     }
 
     public async Task<SearchDocumentsResult> SearchAsync(string query, int maxResults = 5, SearchDocumentsOptions? options = null)
@@ -104,7 +113,19 @@ public class SearchDocumentsExecutor
             // Add ministry filter if specified
             if (options.Ministry.HasValue)
             {
-                var ministryFilter = BuildMinistryFilter(options.Ministry.Value);
+                var ministryFilter = await BuildMinistryFilterAsync(options.Ministry.Value);
+                if (ministryFilter == NoMinistryMatchSentinel)
+                {
+                    _logger.LogInformation(
+                        "Ministry {Ministry} matched no evaluaties - returning empty result",
+                        options.Ministry.Value.GetDisplayName());
+                    return new SearchDocumentsResult
+                    {
+                        Results = new List<EvaluatieSearchResult>(),
+                        TotalResults = 0,
+                        Message = $"Geen evaluaties gevonden voor ministerie {options.Ministry.Value.GetDisplayName()}."
+                    };
+                }
                 filterParts.Add(ministryFilter);
             }
 
@@ -232,11 +253,64 @@ public class SearchDocumentsExecutor
         };
     }
 
-    private string BuildMinistryFilter(Ministry ministry)
+    /// <summary>
+    /// Builds the ministry filter for the documents index.
+    /// The documents index 'chapter' field is filterable but NOT searchable, so we cannot use
+    /// search.ismatch (contains) on it directly - and a plain 'chapter eq' misses every evaluatie
+    /// whose chapter lists multiple ministries in one string (common for interdepartmental IBOs).
+    /// Instead we resolve the ministry to the set of matching evaluationIds via the evaluaties
+    /// (metadata) index - where 'chapter' IS searchable - then filter documents by those ids.
+    /// Falls back to the legacy exact 'chapter eq' only when no metadata client is wired.
+    /// </summary>
+    private async Task<string> BuildMinistryFilterAsync(Ministry ministry)
     {
-        // Build OData filter for chapter field (exact match)
-        var ministryName = ministry.GetDisplayName().Replace("'", "''");
-        return $"chapter eq '{ministryName}'";
+        if (_evaluatiesClient == null)
+        {
+            // Legacy fallback (no metadata client available): exact chapter match.
+            var chapterValue = ministry.GetDisplayName().Replace("'", "''");
+            return $"chapter eq '{chapterValue}'";
+        }
+
+        var ids = await ResolveEvaluationIdsByMinistryAsync(ministry);
+        if (ids.Count == 0)
+            return NoMinistryMatchSentinel;
+
+        var escapedIds = ids.Select(id => id.Replace("'", "''"));
+        return $"search.in(evaluationId, '{string.Join("|", escapedIds)}', '|')";
+    }
+
+    /// <summary>
+    /// Resolves a ministry to the evaluationIds whose budget chapter matches it, using the
+    /// evaluaties (metadata) index where 'chapter' is searchable. Matches multi-chapter and
+    /// short-variant chapter strings via the ministry's chapter match term.
+    /// </summary>
+    private async Task<List<string>> ResolveEvaluationIdsByMinistryAsync(Ministry ministry)
+    {
+        var matchTerm = ministry.GetChapterMatchTerm().Replace("'", "''").Replace("\"", "\\\"");
+        var searchOptions = new SearchOptions
+        {
+            Size = 1000,
+            IncludeTotalCount = false,
+            Filter = $"search.ismatch('\"{matchTerm}\"', 'chapter', 'full', 'any')"
+        };
+        searchOptions.Select.Add("id");
+
+        var ids = new List<string>();
+        var response = await _evaluatiesClient!.SearchAsync<SearchDocument>("*", searchOptions);
+        await foreach (var result in response.Value.GetResultsAsync())
+        {
+            if (result.Document.TryGetValue("id", out var idObj))
+            {
+                var id = idObj?.ToString();
+                if (!string.IsNullOrEmpty(id))
+                    ids.Add(id);
+            }
+        }
+
+        _logger.LogInformation(
+            "Ministry {Ministry} resolved to {Count} evaluationIds via metadata index",
+            ministry.GetDisplayName(), ids.Count);
+        return ids;
     }
 
     private EvaluatieSearchResult MapSearchDocument(SearchResult<SearchDocument> result)

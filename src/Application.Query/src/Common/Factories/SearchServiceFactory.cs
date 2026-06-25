@@ -90,9 +90,12 @@ public class SearchServiceFactory
     public SearchDocumentsExecutor CreateSearchExecutor()
     {
         var searchClient = CreateDocumentsSearchClient();
+        // Also wire the evaluaties (metadata) client so the ministry filter can resolve
+        // multi-chapter matches via the searchable 'chapter' field on that index.
+        var evaluatiesClient = CreateEvaluatiesSearchClient();
         var logger = _loggerFactory.CreateLogger<SearchDocumentsExecutor>();
 
-        return new SearchDocumentsExecutor(searchClient, logger);
+        return new SearchDocumentsExecutor(searchClient, logger, evaluatiesClient);
     }
 
     /// <summary>
