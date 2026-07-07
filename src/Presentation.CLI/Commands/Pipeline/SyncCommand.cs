@@ -19,7 +19,7 @@ public static class SyncCommand
         var factory = new PipelineServiceFactory(config, loggerFactory, new SystemClock());
 
         var command = new Command("sync",
-            "Sync evaluations to Azure AI Search (add, update, delete)");
+            "Sync evaluations to the PostgreSQL search tables (add, update, delete)");
 
         var forceFull = new Option<bool>(
             "--force-full",

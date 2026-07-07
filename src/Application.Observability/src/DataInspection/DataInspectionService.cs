@@ -2,9 +2,9 @@ using Azure.Core;
 using Azure.Data.Tables;
 using EvaluatiesConnector.Application.Observability.DataInspection.Models;
 using EvaluatiesConnector.Infrastructure.Azure;
-using EvaluatiesConnector.Infrastructure.Azure.Index;
 using EvaluatiesConnector.Infrastructure.Azure.Services;
 using EvaluatiesConnector.Infrastructure.Azure.Storage;
+using EvaluatiesConnector.Infrastructure.Postgres;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -114,35 +114,31 @@ public class DataInspectionService
     }
 
     /// <summary>
-    /// Inspects Search Index statistics (document counts).
+    /// Inspects the PostgreSQL search tables (row counts).
     /// </summary>
     public async Task<SearchIndexInspection> GetSearchIndexesInspectionAsync()
     {
-        _logger.LogInformation("Inspecting Search Indexes...");
+        _logger.LogInformation("Inspecting PostgreSQL search tables...");
 
-        var evaluatiesIndexName = _config["Azure:Search:EvaluatiesIndexName"] ?? "evaluaties-index";
-        var documentsIndexName = _config["Azure:Search:DocumentsIndexName"] ?? "documents-index";
+        await using var dataSource = PostgresDataSourceFactory.Create(_config);
 
-        var evaluatiesLogger = _loggerFactory.CreateLogger<SearchIndexService>();
-        var documentsLogger = _loggerFactory.CreateLogger<SearchIndexService>();
+        var evaluatieStore = new EvaluatieMetadataStore(
+            dataSource, _loggerFactory.CreateLogger<EvaluatieMetadataStore>());
+        var chunkStore = new DocumentChunkStore(
+            dataSource, _loggerFactory.CreateLogger<DocumentChunkStore>());
 
-        var evaluatiesService = new SearchIndexService(_config, evaluatiesIndexName, evaluatiesLogger, _credential);
-        var documentsService = new SearchIndexService(_config, documentsIndexName, documentsLogger, _credential);
+        var evaluatieCount = await evaluatieStore.GetCountAsync();
+        var chunkCount = await chunkStore.GetCountAsync();
 
-        var countTasks = await Task.WhenAll(
-            evaluatiesService.GetDocumentCountAsync(),
-            documentsService.GetDocumentCountAsync()
-        );
-
-        _logger.LogInformation("Search Index inspection complete: {EvalCount} evaluaties, {DocCount} document chunks",
-            countTasks[0], countTasks[1]);
+        _logger.LogInformation("Search table inspection complete: {EvalCount} evaluaties, {DocCount} document chunks",
+            evaluatieCount, chunkCount);
 
         return new SearchIndexInspection
         {
-            EvaluatiesIndexName = evaluatiesIndexName,
-            EvaluatiesDocumentCount = countTasks[0],
-            DocumentsIndexName = documentsIndexName,
-            DocumentsDocumentCount = countTasks[1]
+            EvaluatiesIndexName = PostgresSchemaManager.EvaluatiesTable,
+            EvaluatiesDocumentCount = evaluatieCount,
+            DocumentsIndexName = PostgresSchemaManager.DocumentChunksTable,
+            DocumentsDocumentCount = chunkCount
         };
     }
 

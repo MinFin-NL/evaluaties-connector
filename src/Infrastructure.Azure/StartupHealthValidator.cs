@@ -2,8 +2,6 @@ using Azure;
 using Azure.AI.DocumentIntelligence;
 using Azure.AI.OpenAI;
 using Azure.Core;
-using Azure.Search.Documents.Indexes;
-using EvaluatiesConnector.Infrastructure.Azure.Index;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -32,7 +30,6 @@ public class StartupHealthValidator
     public enum AzureService
     {
         DocumentIntelligence,
-        Search,
         OpenAI
     }
 
@@ -48,7 +45,6 @@ public class StartupHealthValidator
         var validationTasks = services.Select(service => service switch
         {
             AzureService.DocumentIntelligence => ValidateDocumentIntelligenceAsync(cancellationToken),
-            AzureService.Search => ValidateAzureSearchAsync(cancellationToken),
             AzureService.OpenAI => ValidateAzureOpenAIAsync(cancellationToken),
             _ => throw new ArgumentException($"Unknown service: {service}")
         }).ToList();
@@ -103,62 +99,6 @@ public class StartupHealthValidator
         {
             _logger.LogError(ex, "✗ Azure Document Intelligence: Failed");
             throw new InvalidOperationException("Azure Document Intelligence is not accessible", ex);
-        }
-    }
-
-    private async Task ValidateAzureSearchAsync(CancellationToken cancellationToken)
-    {
-        try
-        {
-            var endpoint = _configuration["Azure:Search:Endpoint"] 
-                ?? throw new InvalidOperationException("Search endpoint not configured");
-            var apiKey = _configuration["Azure:Search:ApiKey"];
-            var documentsIndexName = _configuration["Azure:Search:DocumentsIndexName"] 
-                ?? throw new InvalidOperationException("Documents index name not configured");
-            var evaluatiesIndexName = _configuration["Azure:Search:EvaluatiesIndexName"] 
-                ?? throw new InvalidOperationException("Evaluaties index name not configured");
-
-            SearchIndexClient client;
-            if (!string.IsNullOrWhiteSpace(apiKey))
-                client = new SearchIndexClient(new Uri(endpoint), new AzureKeyCredential(apiKey));
-            else
-                client = new SearchIndexClient(new Uri(endpoint), _credential);
-
-            var indexManagement = new IndexManagementService(_configuration, 
-                _loggerFactory.CreateLogger<IndexManagementService>(), _loggerFactory, _credential);
-
-            // Check documents index - create if missing
-            try
-            {
-                var documentsIndex = await client.GetIndexAsync(documentsIndexName, cancellationToken);
-                _logger.LogInformation("✓ Documents Index: Exists ({FieldCount} fields)", documentsIndex.Value.Fields.Count);
-            }
-            catch (RequestFailedException ex) when (ex.Status == 404)
-            {
-                _logger.LogInformation("Documents index not found - creating automatically...");
-                await indexManagement.CreateDocumentsIndexAsync();
-                _logger.LogInformation("✓ Documents Index: Created successfully");
-            }
-
-            // Check evaluaties index - create if missing
-            try
-            {
-                var evaluatiesIndex = await client.GetIndexAsync(evaluatiesIndexName, cancellationToken);
-                _logger.LogInformation("✓ Evaluaties Index: Exists ({FieldCount} fields)", evaluatiesIndex.Value.Fields.Count);
-            }
-            catch (RequestFailedException ex) when (ex.Status == 404)
-            {
-                _logger.LogInformation("Evaluaties index not found - creating automatically...");
-                await indexManagement.CreateEvaluatiesIndexAsync();
-                _logger.LogInformation("✓ Evaluaties Index: Created successfully");
-            }
-
-            _logger.LogInformation("✓ Azure AI Search: Connected and indexes ready");
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "✗ Azure AI Search: Failed");
-            throw new InvalidOperationException("Azure AI Search is not accessible", ex);
         }
     }
 

@@ -19,6 +19,7 @@
     <ProjectReference Include="..\Application.Ingestion\Application.Ingestion.csproj" />
     <ProjectReference Include="..\Application.Observability\Application.Observability.csproj" />
     <ProjectReference Include="..\Domain.Models\Domain.Models.csproj" />
+    <ProjectReference Include="..\Infrastructure.Postgres\Infrastructure.Postgres.csproj" />
     <ProjectReference Include="..\Application.Query\Application.Query.csproj" />
   </ItemGroup>
 

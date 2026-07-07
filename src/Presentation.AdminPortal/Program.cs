@@ -7,6 +7,7 @@ using EvaluatiesConnector.Common;
 using EvaluatiesConnector.Presentation.AdminPortal.Services;
 using EvaluatiesConnector.Presentation.AdminPortal.Services.LogCapture;
 using EvaluatiesConnector.Infrastructure.Azure.Extensions;
+using EvaluatiesConnector.Infrastructure.Postgres;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -105,15 +106,16 @@ builder.Services.AddSingleton<McpServerService>();
 builder.Services.AddScoped<ActivityMonitorService>();
 
 // Explicitly declare AdminPortal Azure service dependencies
+// (search itself now runs on PostgreSQL, validated separately below)
 var requiredServices = new[]
 {
-    EvaluatiesConnector.Infrastructure.Azure.Services.StartupHealthValidator.AzureService.Search,
     EvaluatiesConnector.Infrastructure.Azure.Services.StartupHealthValidator.AzureService.OpenAI,
     EvaluatiesConnector.Infrastructure.Azure.Services.StartupHealthValidator.AzureService.DocumentIntelligence
 };
 
 // Add monitoring services (includes health checks) for declared services
 builder.Services.AddMonitoring(builder.Configuration, requiredServices);
+builder.Services.AddPostgresMonitoring();
 
 var app = builder.Build();
 
@@ -126,11 +128,13 @@ var validator = new EvaluatiesConnector.Infrastructure.Azure.Services.StartupHea
 try
 {
     await validator.ValidateServicesAsync(requiredServices);
+    await PostgresStartupValidator.ValidateAsync(
+        app.Configuration, app.Services.GetRequiredService<ILoggerFactory>());
 }
 catch (Exception ex)
 {
     var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
-    startupLogger.LogWarning(ex, "Failed to validate Azure services at startup. Some functionality may be limited.");
+    startupLogger.LogWarning(ex, "Failed to validate backing services at startup. Some functionality may be limited.");
 }
 
 // Configure the HTTP request pipeline.

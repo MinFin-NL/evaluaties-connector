@@ -17,6 +17,7 @@
 
     <ItemGroup>
     <ProjectReference Include="..\Infrastructure.Azure\Infrastructure.Azure.csproj"/>
+    <ProjectReference Include="..\Infrastructure.Postgres\Infrastructure.Postgres.csproj"/>
     </ItemGroup>
 
 </Project>

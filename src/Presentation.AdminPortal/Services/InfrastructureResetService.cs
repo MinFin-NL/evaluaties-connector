@@ -1,7 +1,7 @@
 using EvaluatiesConnector.Application.Ingestion.src.Storage;
-using EvaluatiesConnector.Infrastructure.Azure.Index;
 using EvaluatiesConnector.Infrastructure.Azure.Services;
 using EvaluatiesConnector.Infrastructure.Azure.Storage;
+using EvaluatiesConnector.Infrastructure.Postgres;
 using EvaluatiesConnector.Presentation.AdminPortal.Services.LogCapture;
 using Microsoft.Extensions.Configuration;
 
@@ -93,32 +93,33 @@ public class InfrastructureResetService
             _logger.LogInformation("✅ Deleted {MetadataCount} metadata records",
                 metadataCount);
 
-            // Step 3: Recreate Documents Index
-            CurrentStep = "Recreating Documents Index";
+            // Step 3: Recreate document chunks table
+            CurrentStep = "Recreating Document Chunks Table";
             CurrentStepNumber = 3;
-            _logger.LogInformation("Step 3/4: Force-recreating Documents index...");
-            
-            var indexLogger = _loggerFactory.CreateLogger<IndexManagementService>();
-            var indexService = new IndexManagementService(_config, indexLogger, _loggerFactory);
+            _logger.LogInformation("Step 3/4: Force-recreating document_chunks table...");
 
-            var documentsSuccess = await indexService.CreateDocumentsIndexAsync(forceRecreate: true);
+            await using var dataSource = PostgresDataSourceFactory.Create(_config);
+            var schemaManager = new PostgresSchemaManager(
+                dataSource, _loggerFactory.CreateLogger<PostgresSchemaManager>());
+
+            var documentsSuccess = await schemaManager.CreateDocumentChunksTableAsync(forceRecreate: true);
             if (!documentsSuccess)
             {
-                throw new Exception("Failed to recreate Documents index");
+                throw new Exception("Failed to recreate document_chunks table");
             }
-            _logger.LogInformation("✅ Documents index recreated");
+            _logger.LogInformation("✅ document_chunks table recreated");
 
-            // Step 4: Recreate Evaluaties Index
-            CurrentStep = "Recreating Evaluaties Index";
+            // Step 4: Recreate evaluaties table
+            CurrentStep = "Recreating Evaluaties Table";
             CurrentStepNumber = 4;
-            _logger.LogInformation("Step 4/4: Force-recreating Evaluaties index...");
-            
-            var evaluatiesSuccess = await indexService.CreateEvaluatiesIndexAsync(forceRecreate: true);
+            _logger.LogInformation("Step 4/4: Force-recreating evaluaties table...");
+
+            var evaluatiesSuccess = await schemaManager.CreateEvaluatiesTableAsync(forceRecreate: true);
             if (!evaluatiesSuccess)
             {
-                throw new Exception("Failed to recreate Evaluaties index");
+                throw new Exception("Failed to recreate evaluaties table");
             }
-            _logger.LogInformation("✅ Evaluaties index recreated");
+            _logger.LogInformation("✅ evaluaties table recreated");
 
             State = InfrastructureResetState.Completed;
             EndTime = DateTime.Now;

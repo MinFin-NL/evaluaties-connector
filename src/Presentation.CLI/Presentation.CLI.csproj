@@ -9,11 +9,13 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Azure.Search.Documents" Version="11.7.0"/>
     <PackageReference Include="System.CommandLine" Version="2.0.0-beta4.22272.1"/>
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\Infrastructure.Azure\Infrastructure.Azure.csproj"/>
+    <ProjectReference Include="..\Infrastructure.Postgres\Infrastructure.Postgres.csproj"/>
     <ProjectReference Include="..\Application.Ingestion\Application.Ingestion.csproj"/>
     <ProjectReference Include="..\Application.Query\Application.Query.csproj"/>
     <ProjectReference Include="..\Domain.Models\Domain.Models.csproj"/>

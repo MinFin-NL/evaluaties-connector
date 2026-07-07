@@ -9,7 +9,6 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Azure.Search.Documents" Version="11.7.0"/>
         <PackageReference Include="Azure.Identity" Version="1.17.1"/>
         <PackageReference Include="Microsoft.ApplicationInsights.AspNetCore" Version="2.21.0"/>
         <PackageReference Include="Microsoft.Extensions.Logging.ApplicationInsights" Version="2.21.0"/>
@@ -20,6 +19,7 @@
 
     <ItemGroup>
     <ProjectReference Include="..\Infrastructure.Azure\Infrastructure.Azure.csproj"/>
+    <ProjectReference Include="..\Infrastructure.Postgres\Infrastructure.Postgres.csproj"/>
     <ProjectReference Include="..\Application.Query\Application.Query.csproj"/>
     <ProjectReference Include="..\Domain.Models\Domain.Models.csproj"/>
   </ItemGroup>

@@ -25,13 +25,32 @@ docker compose up -d
 - AdminPortal: http://localhost:8082
 - MCP Server: http://localhost:8081
 
-## Benodigde Azure services
+## Benodigde services
 
 | Service | Doel |
 |---|---|
-| Azure AI Search | Document- en evaluatiezoekindex |
+| PostgreSQL (met pgvector >= 0.7) | Zoekdatabase: evaluatiemetadata + documentchunks, hybride zoeken (full-text + vectors) |
 | Azure OpenAI | Embeddings |
 | Azure Document Intelligence | PDF-analyse |
 | Azure Storage | Documentopslag en metadata |
 
+De `docker compose`-setup bevat een PostgreSQL-container met pgvector; de benodigde
+tabellen worden bij het opstarten automatisch aangemaakt.
+
 Zie `.env.example` voor een overzicht van alle benodigde configuratiewaarden.
+
+## Migratie vanaf Azure AI Search
+
+Bestaat er nog een oude omgeving met gevulde Azure AI Search-indexen, dan kan alle data
+(inclusief embeddings, dus zonder nieuwe Document Intelligence-/OpenAI-kosten) eenmalig
+worden overgezet:
+
+```bash
+dotnet run --project src/Presentation.CLI -- migrate-from-azure-search \
+  --search-endpoint https://<service>.search.windows.net \
+  --search-api-key <key> \
+  --evaluaties-index beleidsevaluaties-evaluaties-v1 \
+  --documents-index beleidsevaluaties-documents-v1
+```
+
+(De opties kunnen ook via de `Azure__Search__*` environment-variabelen worden gezet.)

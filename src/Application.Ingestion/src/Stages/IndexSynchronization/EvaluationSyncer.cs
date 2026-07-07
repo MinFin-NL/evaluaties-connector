@@ -1,61 +1,41 @@
-using Azure;
-using Azure.Search.Documents;
-using Azure.Search.Documents.Models;
 using EvaluatiesConnector.Infrastructure.Azure.AI;
-using EvaluatiesConnector.Infrastructure.Azure.Storage;
 using EvaluatiesConnector.Application.Ingestion.src.Storage;
 using EvaluatiesConnector.Application.Ingestion.src.Utilities;
-using EvaluatiesConnector.Infrastructure.Azure.Index;
+using EvaluatiesConnector.Domain.Domain;
 using EvaluatiesConnector.Domain.Models;
-using Microsoft.Extensions.Configuration;
+using EvaluatiesConnector.Infrastructure.Postgres;
 using Microsoft.Extensions.Logging;
 
 namespace EvaluatiesConnector.Application.Ingestion.src.Stages.IndexSynchronization;
 
 /// <summary>
-///     Service for syncing evaluations to Azure AI Search.
+///     Service for syncing evaluations to the PostgreSQL search tables.
 ///     Handles additions, updates, and deletions (hard delete).
 /// </summary>
 public class EvaluationSyncService
 {
     private readonly EvaluationStorageService _storageService;
-    private readonly IConfiguration _config;
     private readonly ILogger<EvaluationSyncService> _logger;
-    private readonly SearchClient _documentsClient;
-    private readonly SearchClient _evaluatiesClient;
+    private readonly DocumentChunkStore _chunkStore;
+    private readonly EvaluatieMetadataStore _metadataStore;
     private readonly OpenAIEmbeddingService? _embeddingService;
 
     public EvaluationSyncService(
         EvaluationStorageService storageService,
-        IConfiguration config,
+        DocumentChunkStore chunkStore,
+        EvaluatieMetadataStore metadataStore,
         ILogger<EvaluationSyncService> logger,
         OpenAIEmbeddingService? embeddingService = null)
     {
         _storageService = storageService;
-        _config = config;
+        _chunkStore = chunkStore;
+        _metadataStore = metadataStore;
         _logger = logger;
         _embeddingService = embeddingService;
-
-        // Initialize Azure Search clients
-        var searchEndpoint = config["Azure:Search:Endpoint"];
-        var searchApiKey = config["Azure:Search:ApiKey"];
-        var documentsIndexName = config["Azure:Search:DocumentsIndexName"];
-        var evaluatiesIndexName = config["Azure:Search:EvaluatiesIndexName"];
-
-        if (string.IsNullOrEmpty(searchEndpoint) || string.IsNullOrEmpty(searchApiKey) ||
-            string.IsNullOrEmpty(documentsIndexName) || string.IsNullOrEmpty(evaluatiesIndexName))
-        {
-            throw new InvalidOperationException(
-                "Azure Search not configured. Please set Azure:Search:Endpoint, ApiKey, DocumentsIndexName, and EvaluatiesIndexName");
-        }
-
-        var credential = new AzureKeyCredential(searchApiKey);
-        _documentsClient = new SearchClient(new Uri(searchEndpoint), documentsIndexName, credential);
-        _evaluatiesClient = new SearchClient(new Uri(searchEndpoint), evaluatiesIndexName, credential);
     }
 
     /// <summary>
-    ///     Sync evaluations to Azure AI Search.
+    ///     Sync evaluations to PostgreSQL.
     ///     - Adds new evaluations
     ///     - Updates changed evaluations
     ///     - Deletes removed evaluations (hard delete - immediate)
@@ -72,7 +52,7 @@ public class EvaluationSyncService
         // Load all states
         var evaluationIds = await _storageService.GetAllEvaluationIdsAsync(ct);
         var allStates = new List<IngestionState>();
-        
+
         foreach (var evaluationId in evaluationIds)
         {
             var state = await _storageService.LoadMetadataAsync(evaluationId, ct);
@@ -86,7 +66,7 @@ public class EvaluationSyncService
         // Re-sync when: never indexed, a full re-sync was requested, OR the metadata
         // was edited after it was last indexed (ParsedAt > IndexedAt). The last case
         // ensures metadata-only changes in Table Storage (e.g. backfilled chapter,
-        // completionYear, status) actually propagate to the search index — previously
+        // completionYear, status) actually propagate to the search tables — previously
         // they were silently skipped because IndexedAt was already set.
         var toSync = allStates
             .Where(s => !s.DeletedAt.HasValue && (
@@ -94,7 +74,7 @@ public class EvaluationSyncService
                 || options.ForceFull
                 || (s.ParsedAt.HasValue && s.ParsedAt.Value > s.IndexedAt.Value)))
             .ToList();
-        
+
         var toDelete = allStates
             .Where(s => s.DeletedAt.HasValue)
             .ToList();
@@ -106,7 +86,7 @@ public class EvaluationSyncService
         if (toDelete.Any())
         {
             _logger.LogInformation("Phase 1/2: Deleting {Count} evaluations...", toDelete.Count);
-            
+
             foreach (var state in toDelete)
             {
                 if (ct.IsCancellationRequested)
@@ -119,11 +99,11 @@ public class EvaluationSyncService
                 {
                     _logger.LogInformation("Deleting {EvalId}...", state.EvaluationId);
 
-                    // Remove from search indexes
-                    var deletedChunks = await DeleteAllChunksForEvaluationAsync(state.EvaluationId, ct);
+                    // Remove from search tables
+                    var deletedChunks = await _chunkStore.DeleteChunksForEvaluationAsync(state.EvaluationId, ct);
                     result.TotalChunksDeleted += deletedChunks;
-                    
-                    await DeleteEvaluatieMetadataAsync(state.EvaluationId, ct);
+
+                    await _metadataStore.DeleteAsync(state.EvaluationId, ct);
 
                     // Remove from blob storage (all artifacts, chunks, parsed docs)
                     await _storageService.DeleteFolderAsync(state.EvaluationId, ct);
@@ -147,7 +127,7 @@ public class EvaluationSyncService
         if (toSync.Any())
         {
             _logger.LogInformation("Phase 2/2: Syncing {Count} evaluations...", toSync.Count);
-            
+
             foreach (var state in toSync)
             {
                 if (ct.IsCancellationRequested)
@@ -159,30 +139,30 @@ public class EvaluationSyncService
                 try
                 {
                     var isNew = !state.IndexedAt.HasValue;
-                    
+
                     // Validate that all upstream stages are complete before indexing
                     if (!state.IngestedAt.HasValue ||
                         !state.ExtractedAt.HasValue ||
                         !state.GeneratedAt.HasValue)
                     {
                         _logger.LogWarning("Skipping {EvalId} - upstream processing incomplete (Ingested: {Ingested}, Extracted: {Extracted}, Generated: {Generated})",
-                            state.EvaluationId, 
+                            state.EvaluationId,
                             state.IngestedAt?.ToString() ?? "null",
-                            state.ExtractedAt?.ToString() ?? "null", 
+                            state.ExtractedAt?.ToString() ?? "null",
                             state.GeneratedAt?.ToString() ?? "null");
                         result.FailedCount++;
                         result.FailedEvaluationIds.Add(state.EvaluationId);
                         continue;
                     }
-                    
+
                     _logger.LogInformation("{Action} {EvalId}...",
                         isNew ? "Adding" : "Updating", state.EvaluationId);
 
                     // Delete-then-insert strategy (handles updates)
-                    var deletedChunks = await DeleteAllChunksForEvaluationAsync(state.EvaluationId, ct);
+                    var deletedChunks = await _chunkStore.DeleteChunksForEvaluationAsync(state.EvaluationId, ct);
                     result.TotalChunksDeleted += deletedChunks;
 
-                    await DeleteEvaluatieMetadataAsync(state.EvaluationId, ct);
+                    await _metadataStore.DeleteAsync(state.EvaluationId, ct);
 
                     // Index new data
                     int indexedChunks = 0;
@@ -227,65 +207,6 @@ public class EvaluationSyncService
     }
 
     /// <summary>
-    ///     Delete all document chunks for an evaluation from the documents index.
-    /// </summary>
-    private async Task<int> DeleteAllChunksForEvaluationAsync(string evaluationId, CancellationToken ct)
-    {
-        _logger.LogDebug("Deleting existing chunks for {EvalId}...", evaluationId);
-
-        var filter = $"evaluationId eq '{evaluationId}'";
-        var searchOptions = new SearchOptions
-        {
-            Filter = filter,
-            Select = { "id" },
-            Size = 1000
-        };
-
-        var results = await _documentsClient.SearchAsync<SearchDocument>("*", searchOptions, ct);
-        var chunkIds = new List<string>();
-
-        await foreach (var result in results.Value.GetResultsAsync())
-        {
-            if (result.Document.TryGetValue("id", out var id))
-            {
-                chunkIds.Add(id.ToString()!);
-            }
-        }
-
-        if (chunkIds.Any())
-        {
-            var batch = IndexDocumentsBatch.Delete("id", chunkIds);
-            await _documentsClient.IndexDocumentsAsync(batch, cancellationToken: ct);
-            _logger.LogInformation("Deleted {Count} existing chunks for {EvalId}",
-                chunkIds.Count, evaluationId);
-            return chunkIds.Count;
-        }
-
-        _logger.LogDebug("No existing chunks found for {EvalId}", evaluationId);
-        return 0;
-    }
-
-    /// <summary>
-    ///     Delete evaluation metadata from the evaluaties index.
-    /// </summary>
-    private async Task DeleteEvaluatieMetadataAsync(string evaluationId, CancellationToken ct)
-    {
-        _logger.LogDebug("Deleting existing metadata for {EvalId}...", evaluationId);
-
-        try
-        {
-            var batch = IndexDocumentsBatch.Delete("id", new[] { evaluationId });
-            await _evaluatiesClient.IndexDocumentsAsync(batch, cancellationToken: ct);
-            _logger.LogDebug("Deleted metadata for {EvalId}", evaluationId);
-        }
-        catch (RequestFailedException ex) when (ex.Status == 404)
-        {
-            // Metadata doesn't exist yet - this is fine
-            _logger.LogDebug("No existing metadata found for {EvalId}", evaluationId);
-        }
-    }
-
-    /// <summary>
     ///     Index all chunks for an evaluation's artifacts.
     /// </summary>
     private async Task<int> IndexChunksForEvaluationAsync(IngestionState state, CancellationToken ct)
@@ -319,44 +240,10 @@ public class EvaluationSyncService
 
         if (allChunks.Any())
         {
-            // Prepare chunks for indexing by converting CompactElements to string arrays
-            var indexableChunks = allChunks.Select(chunk => new
-            {
-                id = chunk.Id,
-                chunkId = chunk.ChunkId,
-                title = chunk.EvaluationTitle,
-                evaluationId = chunk.EvaluationId,
-                artifactName = chunk.ArtifactName,
-                sourceUrl = chunk.SourceUrl,
-                artifactUrl = chunk.ArtifactUrl,
-                chunkIndex = chunk.ChunkIndex,
-                contentChunk = chunk.ContentChunk,
-                contentVector = chunk.ContentVector,
-                embeddingModel = chunk.EmbeddingModel,
-                embeddingDimensions = chunk.EmbeddingDimensions,
-                pageNumbers = chunk.PageNumbers,
-                section = chunk.Section,
-                heading = chunk.Heading,
-                semanticRole = chunk.SemanticRole,
-                organizations = chunk.Organizations.ToArray(),
-                locations = chunk.Locations.ToArray(),
-                persons = chunk.Persons.ToArray(),
-                dates = chunk.Dates.ToArray(),
-                evaluationTitle = chunk.EvaluationTitle,
-                status = chunk.Status,
-                researchType = chunk.ResearchType,
-                completionYear = chunk.CompletionYear,
-                departments = chunk.Departments,
-                chapter = chunk.Chapter,
-                parsedDocumentUrl = chunk.ParsedDocumentUrl,
-                language = chunk.Language,
-                semanticElements = chunk.ElementsForIndex.ToArray(),
-                enrichedAt = chunk.EnrichedAt,
-                indexedAt = chunk.IndexedAt ?? DateTimeOffset.UtcNow
-            }).ToList();
+            foreach (var chunk in allChunks)
+                chunk.EnrichedAt ??= DateTimeOffset.UtcNow;
 
-            var batch = IndexDocumentsBatch.Upload(indexableChunks);
-            await _documentsClient.IndexDocumentsAsync(batch, cancellationToken: ct);
+            await _chunkStore.UpsertChunksAsync(allChunks, ct);
             _logger.LogDebug("Indexed {Count} chunks for {EvalId}",
                 allChunks.Count, state.EvaluationId);
             return allChunks.Count;
@@ -366,25 +253,25 @@ public class EvaluationSyncService
     }
 
     /// <summary>
-    ///     Index evaluation metadata to the evaluaties index.
+    ///     Index evaluation metadata to the evaluaties table.
     /// </summary>
     private async Task IndexEvaluatieMetadataAsync(IngestionState state, CancellationToken ct)
     {
         // Discovery metadata is now part of state - no need to load separately
 
         // Use artifact names from state (stored during discovery)
-        var artifactNames = state.ArtifactNames.Count > 0 
-            ? state.ArtifactNames 
+        var artifactNames = state.ArtifactNames.Count > 0
+            ? state.ArtifactNames
             : new List<string>();
-        
-        _logger.LogInformation("Using {Count} artifact names from state for {EvalId}", 
+
+        _logger.LogInformation("Using {Count} artifact names from state for {EvalId}",
             artifactNames.Count, state.EvaluationId);
-        
+
         // Load all chunks to extract parsedDocumentUrls
         var parsedDocumentUrls = new List<string>();
-        _logger.LogInformation("Extracting analyzed document URLs from {ArtifactCount} artifacts for {EvalId}", 
+        _logger.LogInformation("Extracting analyzed document URLs from {ArtifactCount} artifacts for {EvalId}",
             state.ArtifactNames.Count, state.EvaluationId);
-        
+
         foreach (var artifactName in state.ArtifactNames)
         {
             var chunksPath = EvaluationPathUtility.GetChunksPath(state.EvaluationId, artifactName);
@@ -413,30 +300,29 @@ public class EvaluationSyncService
             }
         }
 
-        // Build metadata document
-        var metadataDoc = new SearchDocument
+        var metadata = new EvaluatieMetadata
         {
-            ["id"] = state.EvaluationId,
-            ["title"] = state.Title ?? state.EvaluationId,
-            ["status"] = state.Status,
-            ["researchType"] = state.ResearchType,
-            ["completionYear"] = state.CompletionYear,
-            ["departments"] = state.Departments,
-            ["chapter"] = state.Chapter,
-            ["contentHash"] = state.ContentHash,
-            ["sourceUrl"] = state.SourceUrl,
-            ["additionalInfo"] = state.AdditionalInfo,
-            ["crawledAt"] = state.CrawledAt ?? DateTime.UtcNow,
-            ["parsedAt"] = state.ParsedAt ?? DateTime.UtcNow,
-            ["artifacts"] = artifactNames.ToArray(),
-            ["parsedDocumentUrls"] = parsedDocumentUrls.ToArray(),
-            ["language"] = state.Language ?? "nl",
-            ["indexedAt"] = DateTimeOffset.UtcNow
+            Id = state.EvaluationId,
+            Title = state.Title ?? state.EvaluationId,
+            Status = state.Status,
+            ResearchType = state.ResearchType,
+            CompletionYear = state.CompletionYear,
+            Departments = state.Departments,
+            Chapter = state.Chapter,
+            SourceUrl = state.SourceUrl,
+            AdditionalInfo = state.AdditionalInfo,
+            CrawledAt = state.CrawledAt ?? DateTime.UtcNow,
+            ParsedAt = state.ParsedAt ?? DateTime.UtcNow,
+            Artifacts = artifactNames.ToList(),
+            ParsedDocumentUrls = parsedDocumentUrls,
+            Language = state.Language ?? "nl"
         };
 
-        // Generate the metadata embedding so semantic discovery on the evaluaties index works.
-        // Without this the contentVector field stays empty and any conceptual query whose literal
-        // token isn't in the title/additionalInfo returns nothing from the metadata index.
+        // Generate the metadata embedding so semantic discovery on the evaluaties table works.
+        // Without this the content_vector column stays empty and any conceptual query whose literal
+        // token isn't in the title/additionalInfo returns nothing from the metadata table.
+        float[]? contentVector = null;
+        string? embeddingModel = null;
         if (_embeddingService != null &&
             (!string.IsNullOrWhiteSpace(state.Title) || !string.IsNullOrWhiteSpace(state.AdditionalInfo)))
         {
@@ -446,9 +332,8 @@ public class EvaluationSyncService
                     ? state.Title
                     : $"{state.Title}\n\n{state.AdditionalInfo}";
 
-                var embedding = await _embeddingService.GenerateEmbeddingAsync(textToEmbed!, ct);
-                metadataDoc["contentVector"] = embedding;
-                metadataDoc["embeddingModel"] = _embeddingService.GetModelName();
+                contentVector = await _embeddingService.GenerateEmbeddingAsync(textToEmbed!, ct);
+                embeddingModel = _embeddingService.GetModelName();
             }
             catch (Exception ex)
             {
@@ -456,8 +341,14 @@ public class EvaluationSyncService
             }
         }
 
-        var batch = IndexDocumentsBatch.Upload(new[] { metadataDoc });
-        await _evaluatiesClient.IndexDocumentsAsync(batch, cancellationToken: ct);
+        await _metadataStore.UpsertAsync(new EvaluatieRecord
+        {
+            Metadata = metadata,
+            ContentHash = state.ContentHash,
+            ContentVector = contentVector,
+            EmbeddingModel = embeddingModel
+        }, ct);
+
         _logger.LogInformation("Indexed metadata for {EvalId} with {UrlCount} analyzed document URLs",
             state.EvaluationId, parsedDocumentUrls.Count);
     }

@@ -4,8 +4,9 @@ using EvaluatiesConnector.Infrastructure.Azure.AI;
 using EvaluatiesConnector.Infrastructure.Azure.Storage;
 using EvaluatiesConnector.Infrastructure.Azure.Services;
 using EvaluatiesConnector.Application.Ingestion.src.Storage;
-using EvaluatiesConnector.Infrastructure.Azure.Index;
+using EvaluatiesConnector.Infrastructure.Postgres;
 using EvaluatiesConnector.Common;
+using Npgsql;
 using EvaluatiesConnector.Application.Ingestion.src.Stages.EvaluationDiscovery;
 using EvaluatiesConnector.Application.Ingestion.src.Stages.ArtifactProcessing;
 using EvaluatiesConnector.Application.Ingestion.src.Stages.EntityExtraction;
@@ -27,6 +28,7 @@ public class PipelineServiceFactory
     private readonly ILoggerFactory _loggerFactory;
     private readonly ISystemClock _clock;
     private readonly TokenCredential _credential;
+    private readonly Lazy<NpgsqlDataSource> _dataSource;
 
     public PipelineServiceFactory(IConfiguration config, ILoggerFactory loggerFactory, ISystemClock? clock = null, TokenCredential? credential = null)
     {
@@ -34,6 +36,31 @@ public class PipelineServiceFactory
         _loggerFactory = loggerFactory;
         _clock = clock ?? new SystemClock();
         _credential = credential ?? AzureCredentialFactory.Default;
+        _dataSource = new Lazy<NpgsqlDataSource>(() => PostgresDataSourceFactory.Create(_config));
+    }
+
+    /// <summary>
+    /// Creates the PostgreSQL schema manager for the search tables.
+    /// </summary>
+    public PostgresSchemaManager CreateSchemaManager()
+    {
+        return new PostgresSchemaManager(_dataSource.Value, _loggerFactory.CreateLogger<PostgresSchemaManager>());
+    }
+
+    /// <summary>
+    /// Creates the PostgreSQL store for document chunks (content search).
+    /// </summary>
+    public DocumentChunkStore CreateDocumentChunkStore()
+    {
+        return new DocumentChunkStore(_dataSource.Value, _loggerFactory.CreateLogger<DocumentChunkStore>());
+    }
+
+    /// <summary>
+    /// Creates the PostgreSQL store for evaluatie metadata.
+    /// </summary>
+    public EvaluatieMetadataStore CreateEvaluatieMetadataStore()
+    {
+        return new EvaluatieMetadataStore(_dataSource.Value, _loggerFactory.CreateLogger<EvaluatieMetadataStore>());
     }
 
     /// <summary>
@@ -221,6 +248,11 @@ public class PipelineServiceFactory
                 "OpenAI embedding service not configured ({Reason}) - metadata will be synced without vectors",
                 embeddingValidation.ErrorMessage);
 
-        return new EvaluationSyncService(storageService, _config, logger, embeddingService);
+        return new EvaluationSyncService(
+            storageService,
+            CreateDocumentChunkStore(),
+            CreateEvaluatieMetadataStore(),
+            logger,
+            embeddingService);
     }
 }

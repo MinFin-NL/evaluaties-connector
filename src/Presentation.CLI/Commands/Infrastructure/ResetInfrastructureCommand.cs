@@ -1,9 +1,8 @@
 using System.CommandLine;
-using EvaluatiesConnector.Infrastructure.Azure.AI;
-using EvaluatiesConnector.Infrastructure.Azure.Storage;
 using EvaluatiesConnector.Infrastructure.Azure.Services;
+using EvaluatiesConnector.Infrastructure.Azure.Storage;
 using EvaluatiesConnector.Application.Ingestion.src.Storage;
-using EvaluatiesConnector.Infrastructure.Azure.Index;
+using EvaluatiesConnector.Infrastructure.Postgres;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -11,8 +10,8 @@ namespace EvaluatiesConnector.Interface.CLI.Commands.Infrastructure;
 
 /// <summary>
 ///     CLI command for complete infrastructure reset.
-///     Wipes blob storage and force-recreates all indexes.
-///     Thin orchestration layer around Azure services.
+///     Wipes blob storage and force-recreates the PostgreSQL search tables.
+///     Thin orchestration layer around storage and database services.
 /// </summary>
 public static class ResetInfrastructureCommand
 {
@@ -21,7 +20,7 @@ public static class ResetInfrastructureCommand
         var logger = loggerFactory.CreateLogger("ResetInfrastructureCommand");
 
         var command = new Command("reset-infrastructure",
-            "Complete infrastructure reset: wipe blob storage and force-recreate indexes (EXTREMELY DESTRUCTIVE!)");
+            "Complete infrastructure reset: wipe blob storage and force-recreate the PostgreSQL search tables (EXTREMELY DESTRUCTIVE!)");
 
         command.SetHandler(async () =>
         {
@@ -36,8 +35,8 @@ public static class ResetInfrastructureCommand
                 Console.WriteLine("This will:");
                 Console.WriteLine("  1. Delete ALL blobs from storage container");
                 Console.WriteLine("  2. Delete ALL Table Storage data (state + discovery)");
-                Console.WriteLine("  3. Force-delete and recreate Documents index");
-                Console.WriteLine("  4. Force-delete and recreate Evaluaties index");
+                Console.WriteLine("  3. Force-drop and recreate document_chunks table");
+                Console.WriteLine("  4. Force-drop and recreate evaluaties table");
                 Console.WriteLine();
                 Console.ForegroundColor = ConsoleColor.Yellow;
                 Console.Write("Type 'RESET' to confirm: ");
@@ -89,30 +88,31 @@ public static class ResetInfrastructureCommand
                 Console.ResetColor();
                 Console.WriteLine();
 
-                // Step 3: Recreate Documents Index
-                logger.LogInformation("Step 3/4: Force-recreating Documents index...");
-                var indexLogger = loggerFactory.CreateLogger<IndexManagementService>();
-                var indexService = new IndexManagementService(config, indexLogger, loggerFactory);
-                
-                var documentsSuccess = await indexService.CreateDocumentsIndexAsync(forceRecreate: true);
+                // Step 3: Recreate document chunks table
+                logger.LogInformation("Step 3/4: Force-recreating document_chunks table...");
+                await using var dataSource = PostgresDataSourceFactory.Create(config);
+                var schemaManager = new PostgresSchemaManager(
+                    dataSource, loggerFactory.CreateLogger<PostgresSchemaManager>());
+
+                var documentsSuccess = await schemaManager.CreateDocumentChunksTableAsync(forceRecreate: true);
                 if (!documentsSuccess)
                 {
-                    throw new Exception("Failed to recreate Documents index");
+                    throw new Exception("Failed to recreate document_chunks table");
                 }
                 Console.ForegroundColor = ConsoleColor.Green;
-                logger.LogInformation("✅ Documents index recreated");
+                logger.LogInformation("✅ document_chunks table recreated");
                 Console.ResetColor();
                 Console.WriteLine();
 
-                // Step 4: Recreate Evaluaties Index
-                logger.LogInformation("Step 4/4: Force-recreating Evaluaties index...");
-                var evaluatiesSuccess = await indexService.CreateEvaluatiesIndexAsync(forceRecreate: true);
+                // Step 4: Recreate evaluaties table
+                logger.LogInformation("Step 4/4: Force-recreating evaluaties table...");
+                var evaluatiesSuccess = await schemaManager.CreateEvaluatiesTableAsync(forceRecreate: true);
                 if (!evaluatiesSuccess)
                 {
-                    throw new Exception("Failed to recreate Evaluaties index");
+                    throw new Exception("Failed to recreate evaluaties table");
                 }
                 Console.ForegroundColor = ConsoleColor.Green;
-                logger.LogInformation("✅ Evaluaties index recreated");
+                logger.LogInformation("✅ evaluaties table recreated");
                 Console.ResetColor();
                 Console.WriteLine();
 

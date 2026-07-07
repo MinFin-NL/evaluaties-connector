@@ -83,7 +83,7 @@ stages:
               CONTAINER_APP_ENV: $(CONTAINER_APP_ENV)
               MCP_API_KEY: $(MCP_API_KEY)
               OPENAI_API_KEY: $(OPENAI_API_KEY)
-              SEARCH_API_KEY: $(SEARCH_API_KEY)
+              POSTGRES_CONNECTION_STRING: $(POSTGRES_CONNECTION_STRING)
               DOCUMENT_INTELLIGENCE_API_KEY: $(DOCUMENT_INTELLIGENCE_API_KEY)
               TEXT_ANALYTICS_API_KEY: $(TEXT_ANALYTICS_API_KEY)
               STORAGE_CONNECTION_STRING: $(STORAGE_CONNECTION_STRING)
@@ -124,10 +124,7 @@ stages:
                       "Azure__OpenAI__Endpoint=https://oai-fingpt-inno-d-sdc.openai.azure.com/" \
                       "Azure__OpenAI__EmbeddingDeploymentName=text-embedding-3-large" \
                       "Azure__OpenAI__ApiKey=secretref:openai-api-key" \
-                      "Azure__Search__Endpoint=https://src-azml-inno-swc.search.windows.net" \
-                      "Azure__Search__EvaluatiesIndexName=beleidsevaluaties-evaluaties-v1" \
-                      "Azure__Search__DocumentsIndexName=beleidsevaluaties-documents-v1" \
-                      "Azure__Search__ApiKey=secretref:search-api-key" \
+                      "Postgres__ConnectionString=secretref:postgres-connection-string" \
                       "Azure__DocumentIntelligence__Endpoint=https://di-fingpt-inno-d-002.cognitiveservices.azure.com/" \
                       "Azure__DocumentIntelligence__ApiKey=secretref:document-intelligence-api-key" \
                       "Azure__TextAnalytics__Endpoint=https://lang-azml-inno-d.cognitiveservices.azure.com/" \
@@ -142,7 +139,7 @@ stages:
                     --secrets \
                       "mcp-api-key=$MCP_API_KEY" \
                       "openai-api-key=$OPENAI_API_KEY" \
-                      "search-api-key=$SEARCH_API_KEY" \
+                      "postgres-connection-string=$POSTGRES_CONNECTION_STRING" \
                       "document-intelligence-api-key=$DOCUMENT_INTELLIGENCE_API_KEY" \
                       "text-analytics-api-key=$TEXT_ANALYTICS_API_KEY" \
                       "storage-connection-string=$STORAGE_CONNECTION_STRING"
@@ -169,7 +166,7 @@ stages:
               RESOURCE_GROUP: $(RESOURCE_GROUP)
               CONTAINER_APP_ENV: $(CONTAINER_APP_ENV)
               OPENAI_API_KEY: $(OPENAI_API_KEY)
-              SEARCH_API_KEY: $(SEARCH_API_KEY)
+              POSTGRES_CONNECTION_STRING: $(POSTGRES_CONNECTION_STRING)
               DOCUMENT_INTELLIGENCE_API_KEY: $(DOCUMENT_INTELLIGENCE_API_KEY)
               TEXT_ANALYTICS_API_KEY: $(TEXT_ANALYTICS_API_KEY)
               STORAGE_CONNECTION_STRING: $(STORAGE_CONNECTION_STRING)
@@ -214,10 +211,7 @@ stages:
                       "Azure__OpenAI__Endpoint=https://oai-fingpt-inno-d-sdc.openai.azure.com/" \
                       "Azure__OpenAI__EmbeddingDeploymentName=text-embedding-3-large" \
                       "Azure__OpenAI__ApiKey=secretref:openai-api-key" \
-                      "Azure__Search__Endpoint=https://src-azml-inno-swc.search.windows.net" \
-                      "Azure__Search__EvaluatiesIndexName=beleidsevaluaties-evaluaties-v1" \
-                      "Azure__Search__DocumentsIndexName=beleidsevaluaties-documents-v1" \
-                      "Azure__Search__ApiKey=secretref:search-api-key" \
+                      "Postgres__ConnectionString=secretref:postgres-connection-string" \
                       "Azure__DocumentIntelligence__Endpoint=https://di-fingpt-inno-d-002.cognitiveservices.azure.com/" \
                       "Azure__DocumentIntelligence__ApiKey=secretref:document-intelligence-api-key" \
                       "Azure__TextAnalytics__Endpoint=https://lang-azml-inno-d.cognitiveservices.azure.com/" \
@@ -228,7 +222,7 @@ stages:
                       "Scheduler__Enabled=false" \
                     --secrets \
                       "openai-api-key=$OPENAI_API_KEY" \
-                      "search-api-key=$SEARCH_API_KEY" \
+                      "postgres-connection-string=$POSTGRES_CONNECTION_STRING" \
                       "document-intelligence-api-key=$DOCUMENT_INTELLIGENCE_API_KEY" \
                       "text-analytics-api-key=$TEXT_ANALYTICS_API_KEY" \
                       "storage-connection-string=$STORAGE_CONNECTION_STRING"

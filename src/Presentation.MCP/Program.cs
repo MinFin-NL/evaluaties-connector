@@ -1,4 +1,5 @@
 using EvaluatiesConnector.Infrastructure.Azure.Extensions;
+using EvaluatiesConnector.Infrastructure.Postgres;
 using EvaluatiesConnector.Presentation.MCP.Middleware;
 using EvaluatiesConnector.Application.Query.DiscoverEvaluaties;
 using EvaluatiesConnector.Application.Query.SearchDocuments;
@@ -57,9 +58,9 @@ if (isHttpMode)
     builder.Services.AddSingleton(sp => sp.GetRequiredService<EvaluatiesConnector.Application.Query.Common.Factories.SearchServiceFactory>().CreateDiscoverExecutor());
 
     // Explicitly declare MCP server Azure service dependencies
+    // (search itself now runs on PostgreSQL, validated separately below)
     var requiredServices = new[]
     {
-        EvaluatiesConnector.Infrastructure.Azure.Services.StartupHealthValidator.AzureService.Search,
         EvaluatiesConnector.Infrastructure.Azure.Services.StartupHealthValidator.AzureService.OpenAI
     };
 
@@ -72,6 +73,7 @@ if (isHttpMode)
 
     // Add monitoring services (includes health checks) for declared services
     builder.Services.AddMonitoring(config, requiredServices);
+    builder.Services.AddPostgresMonitoring();
 
     // Add CORS for cross-origin access
     builder.Services.AddCors(options =>
@@ -95,11 +97,12 @@ if (isHttpMode)
     try
     {
         await validator.ValidateServicesAsync(requiredServices);
+        await PostgresStartupValidator.ValidateAsync(config, app.Services.GetRequiredService<ILoggerFactory>());
     }
     catch (Exception ex)
     {
         var startupLogger = app.Services.GetRequiredService<ILogger<Program>>();
-        startupLogger.LogCritical(ex, "Failed to validate Azure services. Application cannot start.");
+        startupLogger.LogCritical(ex, "Failed to validate backing services. Application cannot start.");
         return;
     }
 
@@ -179,13 +182,13 @@ else
     {
         await validator.ValidateServicesAsync(new[]
         {
-            EvaluatiesConnector.Infrastructure.Azure.Services.StartupHealthValidator.AzureService.Search,
             EvaluatiesConnector.Infrastructure.Azure.Services.StartupHealthValidator.AzureService.OpenAI
         });
+        await PostgresStartupValidator.ValidateAsync(config, host.Services.GetRequiredService<ILoggerFactory>());
     }
     catch (Exception ex)
     {
-        Console.Error.WriteLine($"Failed to validate Azure services: {ex.Message}");
+        Console.Error.WriteLine($"Failed to validate backing services: {ex.Message}");
         Environment.Exit(1);
     }
 

@@ -1,70 +1,50 @@
-using Azure;
 using Azure.Core;
-using Azure.Search.Documents;
 using EvaluatiesConnector.Infrastructure.Azure;
 using EvaluatiesConnector.Infrastructure.Azure.AI;
-using EvaluatiesConnector.Infrastructure.Azure.Index;
+using EvaluatiesConnector.Infrastructure.Postgres;
 using EvaluatiesConnector.Application.Query.DiscoverEvaluaties;
 using EvaluatiesConnector.Application.Query.SearchDocuments;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 
 namespace EvaluatiesConnector.Application.Query.Common.Factories;
 
 /// <summary>
 /// Factory for creating search-related services with validated configuration.
 /// Centralizes service instantiation for CLI, MCP, and Function Apps.
-/// Supports key-optional auth: uses API keys when configured, falls back to DefaultAzureCredential.
+/// Search runs against PostgreSQL (pgvector + Dutch full-text); embeddings still come
+/// from Azure OpenAI (API key or DefaultAzureCredential).
 /// </summary>
 public class SearchServiceFactory
 {
     private readonly IConfiguration _config;
     private readonly ILoggerFactory _loggerFactory;
     private readonly TokenCredential _credential;
+    private readonly Lazy<NpgsqlDataSource> _dataSource;
 
     public SearchServiceFactory(IConfiguration config, ILoggerFactory loggerFactory, TokenCredential? credential = null)
     {
         _config = config;
         _loggerFactory = loggerFactory;
         _credential = credential ?? AzureCredentialFactory.Default;
+        _dataSource = new Lazy<NpgsqlDataSource>(() => PostgresDataSourceFactory.Create(_config));
     }
 
     /// <summary>
-    /// Creates SearchClient for documents index.
+    /// Creates the store for the document_chunks (content) table.
     /// </summary>
-    public SearchClient CreateDocumentsSearchClient()
+    public DocumentChunkStore CreateDocumentChunkStore()
     {
-        var validation = SearchIndexService.Validate(_config);
-        if (!validation.IsValid)
-            throw new InvalidOperationException(validation.ErrorMessage);
-
-        var endpoint = _config["Azure:Search:Endpoint"]!;
-        var apiKey = _config["Azure:Search:ApiKey"];
-        var indexName = _config["Azure:Search:DocumentsIndexName"] ?? "documents-index";
-
-        if (!string.IsNullOrEmpty(apiKey))
-            return new SearchClient(new Uri(endpoint), indexName, new AzureKeyCredential(apiKey));
-        
-        return new SearchClient(new Uri(endpoint), indexName, _credential);
+        return new DocumentChunkStore(_dataSource.Value, _loggerFactory.CreateLogger<DocumentChunkStore>());
     }
 
     /// <summary>
-    /// Creates SearchClient for evaluaties index.
+    /// Creates the store for the evaluaties (metadata) table.
     /// </summary>
-    public SearchClient CreateEvaluatiesSearchClient()
+    public EvaluatieMetadataStore CreateEvaluatieMetadataStore()
     {
-        var validation = SearchIndexService.Validate(_config);
-        if (!validation.IsValid)
-            throw new InvalidOperationException(validation.ErrorMessage);
-
-        var endpoint = _config["Azure:Search:Endpoint"]!;
-        var apiKey = _config["Azure:Search:ApiKey"];
-        var indexName = _config["Azure:Search:EvaluatiesIndexName"] ?? "beleidsevaluaties-evaluaties";
-
-        if (!string.IsNullOrEmpty(apiKey))
-            return new SearchClient(new Uri(endpoint), indexName, new AzureKeyCredential(apiKey));
-        
-        return new SearchClient(new Uri(endpoint), indexName, _credential);
+        return new EvaluatieMetadataStore(_dataSource.Value, _loggerFactory.CreateLogger<EvaluatieMetadataStore>());
     }
 
     /// <summary>
@@ -85,32 +65,32 @@ public class SearchServiceFactory
     }
 
     /// <summary>
-    /// Creates SearchDocumentsExecutor with configured search client.
+    /// Creates SearchDocumentsExecutor with the configured chunk store.
     /// </summary>
     public SearchDocumentsExecutor CreateSearchExecutor()
     {
-        var searchClient = CreateDocumentsSearchClient();
-        // Also wire the evaluaties (metadata) client so the ministry filter can resolve
-        // multi-chapter matches via the searchable 'chapter' field on that index.
-        var evaluatiesClient = CreateEvaluatiesSearchClient();
+        var chunkStore = CreateDocumentChunkStore();
+        // Also wire the evaluaties (metadata) store so the ministry filter can resolve
+        // multi-chapter matches via the chapter column on that table.
+        var metadataStore = CreateEvaluatieMetadataStore();
         var logger = _loggerFactory.CreateLogger<SearchDocumentsExecutor>();
 
-        return new SearchDocumentsExecutor(searchClient, logger, evaluatiesClient);
+        return new SearchDocumentsExecutor(chunkStore, logger, metadataStore);
     }
 
     /// <summary>
-    /// Creates DiscoverEvaluatiesExecutor with configured search clients and embedding service.
+    /// Creates DiscoverEvaluatiesExecutor with the configured stores and embedding service.
     /// </summary>
     public DiscoverEvaluatiesExecutor CreateDiscoverExecutor()
     {
-        var evaluatiesClient = CreateEvaluatiesSearchClient();
-        var documentsClient = CreateDocumentsSearchClient();
+        var metadataStore = CreateEvaluatieMetadataStore();
+        var chunkStore = CreateDocumentChunkStore();
         var embeddingService = CreateEmbeddingService();
         var logger = _loggerFactory.CreateLogger<DiscoverEvaluatiesExecutor>();
 
         return new DiscoverEvaluatiesExecutor(
-            evaluatiesClient,
-            documentsClient,
+            metadataStore,
+            chunkStore,
             embeddingService,
             logger);
     }

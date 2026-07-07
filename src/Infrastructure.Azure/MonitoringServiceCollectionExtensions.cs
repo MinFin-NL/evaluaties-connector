@@ -27,11 +27,6 @@ public static class MonitoringServiceCollectionExtensions
         {
             switch (service)
             {
-                case StartupHealthValidator.AzureService.Search:
-                    healthChecks.AddCheck<AzureSearchHealthCheck>("azure_search", 
-                        tags: new[] { "ready", "azure" });
-                    break;
-                    
                 case StartupHealthValidator.AzureService.OpenAI:
                     healthChecks.AddCheck<AzureOpenAIHealthCheck>("azure_openai", 
                         tags: new[] { "ready", "azure" });
@@ -82,12 +77,6 @@ public static class MonitoringServiceCollectionExtensions
         {
             switch (service)
             {
-                case StartupHealthValidator.AzureService.Search:
-                    healthChecks.AddCheck<AzureSearchHealthCheck>("azure_search", 
-                        failureStatus: HealthStatus.Unhealthy,
-                        tags: new[] { "critical", "ready", "azure" });
-                    break;
-                    
                 case StartupHealthValidator.AzureService.OpenAI:
                     healthChecks.AddCheck<AzureOpenAIHealthCheck>("azure_openai",
                         failureStatus: HealthStatus.Unhealthy,

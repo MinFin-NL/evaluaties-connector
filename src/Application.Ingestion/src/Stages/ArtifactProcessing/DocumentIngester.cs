@@ -4,7 +4,6 @@ using System.Text.Json;
 using EvaluatiesConnector.Infrastructure.Azure.AI;
 using EvaluatiesConnector.Infrastructure.Azure.Storage;
 using EvaluatiesConnector.Application.Ingestion.src.Storage;
-using EvaluatiesConnector.Infrastructure.Azure.Index;
 using EvaluatiesConnector.Common;
 using EvaluatiesConnector.Domain.Models;
 using EvaluatiesConnector.Application.Ingestion.src.Utilities;

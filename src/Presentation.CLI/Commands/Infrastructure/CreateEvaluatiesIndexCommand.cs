@@ -1,8 +1,5 @@
 using System.CommandLine;
-using EvaluatiesConnector.Infrastructure.Azure.AI;
-using EvaluatiesConnector.Infrastructure.Azure.Storage;
-using EvaluatiesConnector.Application.Ingestion.src.Storage;
-using EvaluatiesConnector.Infrastructure.Azure.Index;
+using EvaluatiesConnector.Infrastructure.Postgres;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -16,26 +13,27 @@ public static class CreateEvaluatiesIndexCommand
 
         var forceRecreateOption = new Option<bool>(
             "--force-recreate",
-            description: "Force delete and recreate the index (will delete Knowledge Bases and Sources if needed)",
+            description: "Force drop and recreate the evaluaties table (deletes all indexed metadata!)",
             getDefaultValue: () => false);
 
         var command = new Command("create-evaluaties-index",
-            "Create or update Azure AI Search index for evaluaties metadata");
+            "Create or update the PostgreSQL evaluaties table for evaluaties metadata");
         command.AddOption(forceRecreateOption);
 
         command.SetHandler(async forceRecreate =>
         {
             try
             {
-                var serviceLogger = loggerFactory.CreateLogger<IndexManagementService>();
-                var service = new IndexManagementService(config, serviceLogger, loggerFactory);
-                
-                var success = await service.CreateEvaluatiesIndexAsync(forceRecreate);
+                await using var dataSource = PostgresDataSourceFactory.Create(config);
+                var schemaManager = new PostgresSchemaManager(
+                    dataSource, loggerFactory.CreateLogger<PostgresSchemaManager>());
+
+                var success = await schemaManager.CreateEvaluatiesTableAsync(forceRecreate);
                 Environment.Exit(success ? 0 : 1);
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Error creating index");
+                logger.LogError(ex, "Error creating table");
                 Environment.Exit(1);
             }
         }, forceRecreateOption);
