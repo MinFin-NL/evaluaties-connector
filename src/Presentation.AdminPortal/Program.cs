@@ -8,12 +8,63 @@ using EvaluatiesConnector.Presentation.AdminPortal.Services;
 using EvaluatiesConnector.Presentation.AdminPortal.Services.LogCapture;
 using EvaluatiesConnector.Infrastructure.Azure.Extensions;
 using EvaluatiesConnector.Infrastructure.Postgres;
+using Azure.Identity;
+using Azure.Storage.Blobs;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.HttpOverrides;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container.
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
+
+// Persist Data Protection keys outside the container.
+// Container Apps hands every revision/replica a fresh filesystem, so the default key ring is
+// regenerated on each restart and everything the previous instance protected (antiforgery
+// cookies, ProtectedSessionStorage) can no longer be decrypted:
+// "The key {...} was not found in the key ring".
+var dataProtection = builder.Services.AddDataProtection()
+    .SetApplicationName("EvaluatiesConnector.AdminPortal");
+
+string? dataProtectionWarning = null;
+var keyStoreContainerName = builder.Configuration["Azure:Storage:DataProtectionContainer"] ?? "dataprotection-keys";
+try
+{
+    // Same auth options as BlobStorageService: connection string (key-based) or managed identity.
+    var keyStoreConnectionString = builder.Configuration["Azure:Storage:ConnectionString"];
+    var keyStoreAccountName = builder.Configuration["Azure:Storage:AccountName"];
+    BlobContainerClient? keyStore = null;
+
+    if (!string.IsNullOrWhiteSpace(keyStoreConnectionString))
+        keyStore = new BlobContainerClient(keyStoreConnectionString, keyStoreContainerName);
+    else if (!string.IsNullOrWhiteSpace(keyStoreAccountName))
+        keyStore = new BlobContainerClient(
+            new Uri($"https://{keyStoreAccountName}.blob.core.windows.net/{keyStoreContainerName}"),
+            new DefaultAzureCredential());
+
+    if (keyStore is null)
+        dataProtectionWarning = "Azure Storage is not configured, so Data Protection keys stay inside this instance.";
+    else
+    {
+        keyStore.CreateIfNotExists();
+        dataProtection.PersistKeysToAzureBlobStorage(keyStore.GetBlobClient("adminportal-keys.xml"));
+    }
+}
+catch (Exception ex)
+{
+    dataProtectionWarning = $"Could not reach the Data Protection key store in blob storage: {ex.Message}";
+}
+
+// Container Apps terminates TLS at the ingress and forwards plain HTTP to the container,
+// so honour its X-Forwarded-* headers - without them every request looks like http://.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    // The ingress is the only route into the container and is not on a loopback network.
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
 
 // Add Application Insights telemetry
 builder.Services.AddApplicationInsightsTelemetry(options =>
@@ -138,6 +189,8 @@ catch (Exception ex)
 }
 
 // Configure the HTTP request pipeline.
+app.UseForwardedHeaders();
+
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Error", createScopeForErrors: true);
@@ -145,7 +198,18 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
 }
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
-app.UseHttpsRedirection();
+// Only redirect to HTTPS when this process actually serves HTTPS itself (local dev via the
+// https launch profile). Behind the Container Apps ingress the container listens on plain
+// HTTP only, so there is no port to redirect to and the middleware just logs
+// "Failed to determine the https port for redirect".
+var servesHttps = (app.Configuration["ASPNETCORE_URLS"] ?? string.Empty)
+        .Contains("https://", StringComparison.OrdinalIgnoreCase)
+    || !string.IsNullOrEmpty(app.Configuration["ASPNETCORE_HTTPS_PORTS"])
+    || !string.IsNullOrEmpty(app.Configuration["HTTPS_PORT"]);
+if (servesHttps)
+{
+    app.UseHttpsRedirection();
+}
 
 app.UseAntiforgery();
 
@@ -163,6 +227,14 @@ var mcpServerUrl = app.Configuration["McpServer:Url"];
 logger.LogInformation("EvaluatiesConnector WebApp started");
 logger.LogInformation("Blazor Admin UI available at: /");
 logger.LogInformation("Health checks: /health, /health/ready, /health/live");
+if (dataProtectionWarning is null)
+{
+    logger.LogInformation("Data Protection keys persisted to blob container '{Container}'", keyStoreContainerName);
+}
+else
+{
+    logger.LogWarning("{Warning} Sessions and antiforgery tokens will not survive a restart of this container.", dataProtectionWarning);
+}
 if (!string.IsNullOrEmpty(mcpServerUrl))
 {
     logger.LogInformation("MCP Server URL: {McpServerUrl}", mcpServerUrl);

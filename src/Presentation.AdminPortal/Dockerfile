@@ -11,6 +11,7 @@ COPY ["src/Application.Ingestion/Application.Ingestion.csproj", "src/Application
 COPY ["src/Application.Query/Application.Query.csproj", "src/Application.Query/"]
 COPY ["src/Application.Observability/Application.Observability.csproj", "src/Application.Observability/"]
 COPY ["src/Infrastructure.Azure/Infrastructure.Azure.csproj", "src/Infrastructure.Azure/"]
+COPY ["src/Infrastructure.Postgres/Infrastructure.Postgres.csproj", "src/Infrastructure.Postgres/"]
 COPY ["src/Domain.Models/Domain.Models.csproj", "src/Domain.Models/"]
 
 # Restore dependencies
