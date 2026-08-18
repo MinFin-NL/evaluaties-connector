@@ -97,6 +97,39 @@ stages:
                 ACR_USER=$(az acr credential show --name "$ACR_NAME" --query username -o tsv)
                 ACR_PASS=$(az acr credential show --name "$ACR_NAME" --query "passwords[0].value" -o tsv)
 
+                ENV_VARS=(
+                  "Authentication__Mcp__Enabled=true"
+                  "Authentication__Mcp__ApiKey=secretref:mcp-api-key"
+                  "ASPNETCORE_ENVIRONMENT=Development"
+                  "Azure__OpenAI__Endpoint=https://oai-fingpt-inno-d-sdc.openai.azure.com/"
+                  "Azure__OpenAI__EmbeddingDeploymentName=text-embedding-3-large"
+                  "Azure__OpenAI__ApiKey=secretref:openai-api-key"
+                  "Azure__Search__Endpoint=https://src-azml-inno-swc.search.windows.net"
+                  "Azure__Search__EvaluatiesIndexName=beleidsevaluaties-evaluaties-v1"
+                  "Azure__Search__DocumentsIndexName=beleidsevaluaties-documents-v1"
+                  "Azure__Search__ApiKey=secretref:search-api-key"
+                  "Azure__DocumentIntelligence__Endpoint=https://di-fingpt-inno-d-002.cognitiveservices.azure.com/"
+                  "Azure__DocumentIntelligence__ApiKey=secretref:document-intelligence-api-key"
+                  "Azure__TextAnalytics__Endpoint=https://lang-azml-inno-d.cognitiveservices.azure.com/"
+                  "Azure__TextAnalytics__ApiKey=secretref:text-analytics-api-key"
+                  "Azure__Storage__ConnectionString=secretref:storage-connection-string"
+                  "Azure__Storage__MetadataTableName=Evaluations"
+                  "Azure__Storage__PipelineContainer=rijksfinancien-beleidsevaluaties-data"
+                  "Scheduler__Enabled=true"
+                  "Scheduler__Cron=0 2 * * 1,3"
+                  "Scheduler__Force=false"
+                  "Scheduler__Parallelism=3"
+                )
+
+                SECRETS=(
+                  "mcp-api-key=$MCP_API_KEY"
+                  "openai-api-key=$OPENAI_API_KEY"
+                  "search-api-key=$SEARCH_API_KEY"
+                  "document-intelligence-api-key=$DOCUMENT_INTELLIGENCE_API_KEY"
+                  "text-analytics-api-key=$TEXT_ANALYTICS_API_KEY"
+                  "storage-connection-string=$STORAGE_CONNECTION_STRING"
+                )
+
                 EXISTS=$(az containerapp show \
                   --name "$MCP_CONTAINER_APP" \
                   --resource-group "$RESOURCE_GROUP" \
@@ -117,41 +150,19 @@ stages:
                     --transport http \
                     --cpu 0.5 --memory 1.0Gi \
                     --min-replicas 1 --max-replicas 2 \
-                    --env-vars \
-                      "Authentication__Mcp__Enabled=true" \
-                      "Authentication__Mcp__ApiKey=secretref:mcp-api-key" \
-                      "ASPNETCORE_ENVIRONMENT=Development" \
-                      "Azure__OpenAI__Endpoint=https://oai-fingpt-inno-d-sdc.openai.azure.com/" \
-                      "Azure__OpenAI__EmbeddingDeploymentName=text-embedding-3-large" \
-                      "Azure__OpenAI__ApiKey=secretref:openai-api-key" \
-                      "Azure__Search__Endpoint=https://src-azml-inno-swc.search.windows.net" \
-                      "Azure__Search__EvaluatiesIndexName=beleidsevaluaties-evaluaties-v1" \
-                      "Azure__Search__DocumentsIndexName=beleidsevaluaties-documents-v1" \
-                      "Azure__Search__ApiKey=secretref:search-api-key" \
-                      "Azure__DocumentIntelligence__Endpoint=https://di-fingpt-inno-d-002.cognitiveservices.azure.com/" \
-                      "Azure__DocumentIntelligence__ApiKey=secretref:document-intelligence-api-key" \
-                      "Azure__TextAnalytics__Endpoint=https://lang-azml-inno-d.cognitiveservices.azure.com/" \
-                      "Azure__TextAnalytics__ApiKey=secretref:text-analytics-api-key" \
-                      "Azure__Storage__ConnectionString=secretref:storage-connection-string" \
-                      "Azure__Storage__MetadataTableName=Evaluations" \
-                      "Azure__Storage__PipelineContainer=rijksfinancien-beleidsevaluaties-data" \
-                      "Scheduler__Enabled=true" \
-                      "Scheduler__Cron=0 2 * * 1,3" \
-                      "Scheduler__Force=false" \
-                      "Scheduler__Parallelism=3" \
-                    --secrets \
-                      "mcp-api-key=$MCP_API_KEY" \
-                      "openai-api-key=$OPENAI_API_KEY" \
-                      "search-api-key=$SEARCH_API_KEY" \
-                      "document-intelligence-api-key=$DOCUMENT_INTELLIGENCE_API_KEY" \
-                      "text-analytics-api-key=$TEXT_ANALYTICS_API_KEY" \
-                      "storage-connection-string=$STORAGE_CONNECTION_STRING"
+                    --env-vars "${ENV_VARS[@]}" \
+                    --secrets "${SECRETS[@]}"
                 else
-                  echo "Updating existing deployment"
+                  echo "Updating existing deployment — image, secrets and env vars"
+                  az containerapp secret set \
+                    --name "$MCP_CONTAINER_APP" \
+                    --resource-group "$RESOURCE_GROUP" \
+                    --secrets "${SECRETS[@]}"
                   az containerapp update \
                     --name "$MCP_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
-                    --image "$ACR_LOGIN_SERVER/$MCP_IMAGE:$IMAGE_TAG"
+                    --image "$ACR_LOGIN_SERVER/$MCP_IMAGE:$IMAGE_TAG" \
+                    --set-env-vars "${ENV_VARS[@]}"
                 fi
 
                 FQDN=$(az containerapp show \
@@ -173,6 +184,8 @@ stages:
               DOCUMENT_INTELLIGENCE_API_KEY: $(DOCUMENT_INTELLIGENCE_API_KEY)
               TEXT_ANALYTICS_API_KEY: $(TEXT_ANALYTICS_API_KEY)
               STORAGE_CONNECTION_STRING: $(STORAGE_CONNECTION_STRING)
+              PORTAL_USERNAME: $(PORTAL_USERNAME)
+              PORTAL_PASSWORD: $(PORTAL_PASSWORD)
             inputs:
               azureSubscription: $(AZURE_SERVICE_CONNECTION)
               scriptType: bash
@@ -187,6 +200,38 @@ stages:
                   --name ca-evaluatiesconnector \
                   --resource-group "$RESOURCE_GROUP" \
                   --query "properties.configuration.ingress.fqdn" -o tsv)
+
+                ENV_VARS=(
+                  "ASPNETCORE_ENVIRONMENT=Development"
+                  "McpServer__Url=https://$MCP_FQDN"
+                  "Azure__OpenAI__Endpoint=https://oai-fingpt-inno-d-sdc.openai.azure.com/"
+                  "Azure__OpenAI__EmbeddingDeploymentName=text-embedding-3-large"
+                  "Azure__OpenAI__ApiKey=secretref:openai-api-key"
+                  "Azure__Search__Endpoint=https://src-azml-inno-swc.search.windows.net"
+                  "Azure__Search__EvaluatiesIndexName=beleidsevaluaties-evaluaties-v1"
+                  "Azure__Search__DocumentsIndexName=beleidsevaluaties-documents-v1"
+                  "Azure__Search__ApiKey=secretref:search-api-key"
+                  "Azure__DocumentIntelligence__Endpoint=https://di-fingpt-inno-d-002.cognitiveservices.azure.com/"
+                  "Azure__DocumentIntelligence__ApiKey=secretref:document-intelligence-api-key"
+                  "Azure__TextAnalytics__Endpoint=https://lang-azml-inno-d.cognitiveservices.azure.com/"
+                  "Azure__TextAnalytics__ApiKey=secretref:text-analytics-api-key"
+                  "Azure__Storage__ConnectionString=secretref:storage-connection-string"
+                  "Azure__Storage__MetadataTableName=Evaluations"
+                  "Azure__Storage__PipelineContainer=rijksfinancien-beleidsevaluaties-data"
+                  "Scheduler__Enabled=false"
+                  "Authentication__Portal__Enabled=true"
+                  "Authentication__Portal__Username=$PORTAL_USERNAME"
+                  "Authentication__Portal__Password=secretref:portal-password"
+                )
+
+                SECRETS=(
+                  "openai-api-key=$OPENAI_API_KEY"
+                  "search-api-key=$SEARCH_API_KEY"
+                  "document-intelligence-api-key=$DOCUMENT_INTELLIGENCE_API_KEY"
+                  "text-analytics-api-key=$TEXT_ANALYTICS_API_KEY"
+                  "storage-connection-string=$STORAGE_CONNECTION_STRING"
+                  "portal-password=$PORTAL_PASSWORD"
+                )
 
                 EXISTS=$(az containerapp show \
                   --name "$ADMIN_CONTAINER_APP" \
@@ -208,36 +253,19 @@ stages:
                     --transport http \
                     --cpu 0.5 --memory 1.0Gi \
                     --min-replicas 1 --max-replicas 1 \
-                    --env-vars \
-                      "ASPNETCORE_ENVIRONMENT=Development" \
-                      "McpServer__Url=https://$MCP_FQDN" \
-                      "Azure__OpenAI__Endpoint=https://oai-fingpt-inno-d-sdc.openai.azure.com/" \
-                      "Azure__OpenAI__EmbeddingDeploymentName=text-embedding-3-large" \
-                      "Azure__OpenAI__ApiKey=secretref:openai-api-key" \
-                      "Azure__Search__Endpoint=https://src-azml-inno-swc.search.windows.net" \
-                      "Azure__Search__EvaluatiesIndexName=beleidsevaluaties-evaluaties-v1" \
-                      "Azure__Search__DocumentsIndexName=beleidsevaluaties-documents-v1" \
-                      "Azure__Search__ApiKey=secretref:search-api-key" \
-                      "Azure__DocumentIntelligence__Endpoint=https://di-fingpt-inno-d-002.cognitiveservices.azure.com/" \
-                      "Azure__DocumentIntelligence__ApiKey=secretref:document-intelligence-api-key" \
-                      "Azure__TextAnalytics__Endpoint=https://lang-azml-inno-d.cognitiveservices.azure.com/" \
-                      "Azure__TextAnalytics__ApiKey=secretref:text-analytics-api-key" \
-                      "Azure__Storage__ConnectionString=secretref:storage-connection-string" \
-                      "Azure__Storage__MetadataTableName=Evaluations" \
-                      "Azure__Storage__PipelineContainer=rijksfinancien-beleidsevaluaties-data" \
-                      "Scheduler__Enabled=false" \
-                    --secrets \
-                      "openai-api-key=$OPENAI_API_KEY" \
-                      "search-api-key=$SEARCH_API_KEY" \
-                      "document-intelligence-api-key=$DOCUMENT_INTELLIGENCE_API_KEY" \
-                      "text-analytics-api-key=$TEXT_ANALYTICS_API_KEY" \
-                      "storage-connection-string=$STORAGE_CONNECTION_STRING"
+                    --env-vars "${ENV_VARS[@]}" \
+                    --secrets "${SECRETS[@]}"
                 else
-                  echo "Updating existing Admin Portal deployment"
+                  echo "Updating existing Admin Portal deployment — image, secrets and env vars"
+                  az containerapp secret set \
+                    --name "$ADMIN_CONTAINER_APP" \
+                    --resource-group "$RESOURCE_GROUP" \
+                    --secrets "${SECRETS[@]}"
                   az containerapp update \
                     --name "$ADMIN_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
-                    --image "$ACR_LOGIN_SERVER/$ADMIN_IMAGE:$IMAGE_TAG"
+                    --image "$ACR_LOGIN_SERVER/$ADMIN_IMAGE:$IMAGE_TAG" \
+                    --set-env-vars "${ENV_VARS[@]}"
                 fi
 
                 FQDN=$(az containerapp show \
