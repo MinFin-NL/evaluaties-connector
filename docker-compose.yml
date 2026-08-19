@@ -36,6 +36,50 @@ services:
       - mcp
     restart: unless-stopped
 
+  chat:
+    build:
+      # Context is de projectmap zelf, niet de repository-root: de Dockerfile
+      # kopieert alleen assets uit deze map en heeft de rest van de repo niet
+      # nodig. De pipeline gebruikt dezelfde context.
+      context: src/Presentation.Chat
+      dockerfile: Dockerfile
+    image: beleidsevaluaties-chat:local
+    container_name: beleidsevaluaties-chat
+    ports:
+      - "8083:8080"
+    env_file:
+      - .env
+    environment:
+      - WEBUI_NAME=Beleidsevaluaties Assistent
+      - WEBUI_URL=http://localhost:8083
+      - WEBUI_AUTH=true
+      - WEBUI_SECRET_KEY=${OPENWEBUI_SECRET_KEY:?zet OPENWEBUI_SECRET_KEY in .env}
+      - ENABLE_SIGNUP=${OPENWEBUI_ENABLE_SIGNUP:-true}
+      # Nieuwe accounts komen op 'pending' en moeten door een beheerder worden
+      # vrijgegeven. De allereerste geregistreerde gebruiker wordt sowieso admin.
+      - DEFAULT_USER_ROLE=pending
+      # Chatmodel via de OpenAI-compatibele endpoint van AI Foundry.
+      - ENABLE_OPENAI_API=true
+      - OPENAI_API_BASE_URL=${FOUNDRY_ENDPOINT:?zet FOUNDRY_ENDPOINT in .env}
+      - OPENAI_API_KEY=${FOUNDRY_API_KEY:?zet FOUNDRY_API_KEY in .env}
+      - DEFAULT_MODELS=${FOUNDRY_CHAT_MODEL:-}
+      - ENABLE_OLLAMA_API=false
+      # Seed de MCP-koppeling naar Presentation.MCP. Let op: dit werkt alleen bij
+      # de EERSTE start met een lege database (Config.seed_defaults); daarna wint
+      # de waarde in de database. Zie src/Presentation.Chat/README.md.
+      - >-
+        TOOL_SERVER_CONNECTIONS=[{"url":"http://mcp:8080/mcp","path":"","type":"mcp","auth_type":"bearer","key":"${Authentication__Mcp__ApiKey}","config":{"enable":true},"info":{"id":"beleidsevaluaties","name":"Beleidsevaluaties","description":"Zoeken in rijksbeleidsevaluaties"}}]
+    volumes:
+      - chat-data:/app/backend/data
+    networks:
+      - evaluaties-network
+    depends_on:
+      - mcp
+    restart: unless-stopped
+
+volumes:
+  chat-data:
+
 networks:
   evaluaties-network:
     driver: bridge

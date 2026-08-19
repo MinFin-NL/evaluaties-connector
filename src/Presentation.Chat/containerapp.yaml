@@ -1,0 +1,101 @@
+# =============================================================================
+# Container App-specificatie voor de chatfrontend (ca-evaluatiesconnector-chat)
+# =============================================================================
+#
+# Waarom een YAML-spec en niet gewoon `az containerapp create` met vlaggen,
+# zoals de MCP- en AdminPortal-stappen doen:
+#
+# Open WebUI bewaart gebruikers, chats, modelpresets en de MCP-koppeling in
+# /app/backend/data (standaard SQLite). Zonder gemounte opslag is dat na elke
+# revisie weg. Een volume mount is met de losse `az containerapp` vlaggen niet
+# uit te drukken; dat kan alleen via een YAML-spec.
+#
+# Prettige bijvangst: `--yaml` beschrijft de volledige gewenste toestand, dus de
+# env vars worden bij ELKE deploy toegepast — niet alleen bij create. Precies de
+# valkuil waar de MCP- en Admin-stappen met `--set-env-vars` omheen moeten werken.
+#
+# Dit bestand is een SJABLOON: de pipeline vult de dollar-plaatshouders in met
+# python string.Template en past het resultaat toe. Niet rechtstreeks aanroepen.
+# Elke dollar-plaatshouder hierin moet dus ook echt door de pipeline gezet worden,
+# anders faalt het renderen -- dat is opzet, geen ongeluk.
+#
+# Eén replica, bewust: SQLite op een Azure Files-share verdraagt geen
+# gelijktijdige schrijvers vanuit meerdere replicas.
+# -----------------------------------------------------------------------------
+location: ${CHAT_LOCATION}
+identity:
+  type: None
+properties:
+  managedEnvironmentId: ${CONTAINER_APP_ENV_ID}
+  configuration:
+    activeRevisionsMode: Single
+    ingress:
+      external: true
+      targetPort: 8080
+      transport: http
+      allowInsecure: false
+      traffic:
+        - latestRevision: true
+          weight: 100
+    registries:
+      - server: ${ACR_LOGIN_SERVER}
+        username: ${ACR_USER}
+        passwordSecretRef: acr-password
+    secrets:
+      - name: acr-password
+        value: ${ACR_PASS}
+      - name: webui-secret-key
+        value: ${OPENWEBUI_SECRET_KEY}
+      - name: foundry-api-key
+        value: ${FOUNDRY_API_KEY}
+      # De MCP-sleutel zit in de JSON van TOOL_SERVER_CONNECTIONS en kan daar niet
+      # als secretref worden opgenomen; hij staat hier apart zodat de waarde ook
+      # als secret in de app aanwezig is voor handmatige herconfiguratie.
+      - name: mcp-api-key
+        value: ${MCP_API_KEY}
+  template:
+    revisionSuffix: ${IMAGE_TAG_SHORT}
+    containers:
+      - name: chat
+        image: ${ACR_LOGIN_SERVER}/${CHAT_IMAGE}:${IMAGE_TAG}
+        resources:
+          cpu: 1.0
+          memory: 2.0Gi
+        volumeMounts:
+          - volumeName: chat-data
+            mountPath: /app/backend/data
+        env:
+          - name: WEBUI_NAME
+            value: "Beleidsevaluaties Assistent"
+          - name: WEBUI_URL
+            value: "https://${CHAT_FQDN}"
+          - name: WEBUI_AUTH
+            value: "true"
+          - name: WEBUI_SECRET_KEY
+            secretRef: webui-secret-key
+          - name: ENABLE_SIGNUP
+            value: "${OPENWEBUI_ENABLE_SIGNUP}"
+          - name: DEFAULT_USER_ROLE
+            value: "pending"
+          # Chatmodel via de OpenAI-compatibele endpoint van AI Foundry.
+          - name: ENABLE_OPENAI_API
+            value: "true"
+          - name: OPENAI_API_BASE_URL
+            value: "${FOUNDRY_ENDPOINT}"
+          - name: OPENAI_API_KEY
+            secretRef: foundry-api-key
+          - name: DEFAULT_MODELS
+            value: "${FOUNDRY_CHAT_MODEL}"
+          - name: ENABLE_OLLAMA_API
+            value: "false"
+          # Seedt de MCP-koppeling bij de eerste start met een lege database.
+          # Daarna wint de waarde in de database; zie README.md.
+          - name: TOOL_SERVER_CONNECTIONS
+            value: '[{"url":"https://${MCP_FQDN}/mcp","path":"","type":"mcp","auth_type":"bearer","key":"${MCP_API_KEY}","config":{"enable":true},"info":{"id":"beleidsevaluaties","name":"Beleidsevaluaties","description":"Zoeken in rijksbeleidsevaluaties"}}]'
+    scale:
+      minReplicas: 1
+      maxReplicas: 1
+    volumes:
+      - name: chat-data
+        storageType: AzureFile
+        storageName: ${CHAT_STORAGE_NAME}

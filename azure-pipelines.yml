@@ -18,6 +18,22 @@ variables:
     value: ca-evaluatiesconnector
   - name: ADMIN_CONTAINER_APP
     value: ca-evaluatiesconnector-admin
+  - name: CHAT_IMAGE
+    value: evaluatiesconnector-chat
+  - name: CHAT_CONTAINER_APP
+    value: ca-evaluatiesconnector-chat
+  - name: CHAT_STORAGE_NAME
+    value: chatdata
+  - name: CHAT_FILE_SHARE
+    value: evaluatiesconnector-chat-data
+  - name: FOUNDRY_ENDPOINT
+    value: https://ai-fingpt-inno-d.services.ai.azure.com/openai/v1
+  - name: FOUNDRY_CHAT_MODEL
+    value: gpt-4.1
+  # Zet op false zodra het beheerdersaccount is aangemaakt. De app heeft externe
+  # ingress, dus open registratie moet niet langer aan staan dan nodig.
+  - name: OPENWEBUI_ENABLE_SIGNUP
+    value: 'true'
   - name: CONTAINER_APP_ENV
     value: cae-fingpt-inno-d
 
@@ -66,6 +82,30 @@ stages:
                 docker push "$ACR_LOGIN_SERVER/$ADMIN_IMAGE:$IMAGE_TAG"
                 docker push "$ACR_LOGIN_SERVER/$ADMIN_IMAGE:latest"
 
+          - task: AzureCLI@2
+            displayName: Build and push Chat frontend
+            env:
+              IMAGE_TAG: $(Build.SourceVersion)
+              CHAT_IMAGE: $(CHAT_IMAGE)
+              RESOURCE_GROUP: $(RESOURCE_GROUP)
+            inputs:
+              azureSubscription: $(AZURE_SERVICE_CONNECTION)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                # De basis-image komt van ghcr.io, niet van de ACR. De agent heeft
+                # dus uitgaande toegang tot ghcr.io nodig. De build zelf is enkel
+                # een COPY-laag over de officiele Open WebUI-image en duurt seconden.
+                ACR_LOGIN_SERVER=$(az acr list --resource-group "$RESOURCE_GROUP" --query "[0].loginServer" -o tsv)
+                az acr login --name "${ACR_LOGIN_SERVER%%.*}"
+                # Build context is src/Presentation.Chat, niet de repository-root:
+                # de Dockerfile kopieert enkel assets uit die map.
+                docker build -f src/Presentation.Chat/Dockerfile \
+                  -t "$ACR_LOGIN_SERVER/$CHAT_IMAGE:$IMAGE_TAG" \
+                  -t "$ACR_LOGIN_SERVER/$CHAT_IMAGE:latest" src/Presentation.Chat
+                docker push "$ACR_LOGIN_SERVER/$CHAT_IMAGE:$IMAGE_TAG"
+                docker push "$ACR_LOGIN_SERVER/$CHAT_IMAGE:latest"
+
   - stage: Deploy
     displayName: Deploy to Container Apps
     dependsOn: Build
@@ -92,6 +132,18 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
+                REQUIRED=(MCP_API_KEY OPENAI_API_KEY SEARCH_API_KEY DOCUMENT_INTELLIGENCE_API_KEY TEXT_ANALYTICS_API_KEY STORAGE_CONNECTION_STRING)
+                MISSING=()
+                for v in "${REQUIRED[@]}"; do
+                  case "${!v}" in
+                    ""|'$('*) MISSING+=("$v") ;;
+                  esac
+                done
+                if [ ${#MISSING[@]} -gt 0 ]; then
+                  echo "##vso[task.logissue type=error]Unresolved pipeline variables: ${MISSING[*]}. Add them to the 'evaluatiesconnector-secrets' variable group. Refusing to deploy: this run would overwrite working Container App secrets with empty values."
+                  exit 1
+                fi
+
                 ACR_LOGIN_SERVER=$(az acr list --resource-group "$RESOURCE_GROUP" --query "[0].loginServer" -o tsv)
                 ACR_NAME="${ACR_LOGIN_SERVER%%.*}"
                 ACR_USER=$(az acr credential show --name "$ACR_NAME" --query username -o tsv)
@@ -191,6 +243,18 @@ stages:
               scriptType: bash
               scriptLocation: inlineScript
               inlineScript: |
+                REQUIRED=(OPENAI_API_KEY SEARCH_API_KEY DOCUMENT_INTELLIGENCE_API_KEY TEXT_ANALYTICS_API_KEY STORAGE_CONNECTION_STRING PORTAL_USERNAME PORTAL_PASSWORD)
+                MISSING=()
+                for v in "${REQUIRED[@]}"; do
+                  case "${!v}" in
+                    ""|'$('*) MISSING+=("$v") ;;
+                  esac
+                done
+                if [ ${#MISSING[@]} -gt 0 ]; then
+                  echo "##vso[task.logissue type=error]Unresolved pipeline variables: ${MISSING[*]}. Add them to the 'evaluatiesconnector-secrets' variable group. Refusing to deploy: this run would overwrite working Container App secrets with empty values."
+                  exit 1
+                fi
+
                 ACR_LOGIN_SERVER=$(az acr list --resource-group "$RESOURCE_GROUP" --query "[0].loginServer" -o tsv)
                 ACR_NAME="${ACR_LOGIN_SERVER%%.*}"
                 ACR_USER=$(az acr credential show --name "$ACR_NAME" --query username -o tsv)
@@ -273,3 +337,133 @@ stages:
                   --resource-group "$RESOURCE_GROUP" \
                   --query "properties.configuration.ingress.fqdn" -o tsv)
                 echo "##[section]Admin Portal ready: https://$FQDN"
+
+          - task: AzureCLI@2
+            displayName: Deploy ca-evaluatiesconnector-chat (Chat frontend)
+            env:
+              IMAGE_TAG: $(Build.SourceVersion)
+              CHAT_IMAGE: $(CHAT_IMAGE)
+              CHAT_CONTAINER_APP: $(CHAT_CONTAINER_APP)
+              CHAT_STORAGE_NAME: $(CHAT_STORAGE_NAME)
+              CHAT_FILE_SHARE: $(CHAT_FILE_SHARE)
+              RESOURCE_GROUP: $(RESOURCE_GROUP)
+              CONTAINER_APP_ENV: $(CONTAINER_APP_ENV)
+              MCP_CONTAINER_APP: $(MCP_CONTAINER_APP)
+              MCP_API_KEY: $(MCP_API_KEY)
+              OPENWEBUI_SECRET_KEY: $(OPENWEBUI_SECRET_KEY)
+              OPENWEBUI_ENABLE_SIGNUP: $(OPENWEBUI_ENABLE_SIGNUP)
+              FOUNDRY_ENDPOINT: $(FOUNDRY_ENDPOINT)
+              FOUNDRY_CHAT_MODEL: $(FOUNDRY_CHAT_MODEL)
+              FOUNDRY_API_KEY: $(FOUNDRY_API_KEY)
+              STORAGE_CONNECTION_STRING: $(STORAGE_CONNECTION_STRING)
+            inputs:
+              azureSubscription: $(AZURE_SERVICE_CONNECTION)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+
+                REQUIRED=(MCP_API_KEY OPENWEBUI_SECRET_KEY FOUNDRY_API_KEY STORAGE_CONNECTION_STRING)
+                MISSING=()
+                for v in "${REQUIRED[@]}"; do
+                  case "${!v}" in
+                    ""|'$('*) MISSING+=("$v") ;;
+                  esac
+                done
+                if [ ${#MISSING[@]} -gt 0 ]; then
+                  echo "##vso[task.logissue type=error]Unresolved pipeline variables: ${MISSING[*]}. Add them to the 'evaluatiesconnector-secrets' variable group. Refusing to deploy: this run would overwrite working Container App secrets with empty values."
+                  exit 1
+                fi
+
+                ACR_LOGIN_SERVER=$(az acr list --resource-group "$RESOURCE_GROUP" --query "[0].loginServer" -o tsv)
+                ACR_NAME="${ACR_LOGIN_SERVER%%.*}"
+                ACR_USER=$(az acr credential show --name "$ACR_NAME" --query username -o tsv)
+                ACR_PASS=$(az acr credential show --name "$ACR_NAME" --query "passwords[0].value" -o tsv)
+
+                # --- Persistente opslag -------------------------------------------------
+                # Open WebUI houdt gebruikers, chats, modelpresets en de MCP-koppeling in
+                # /app/backend/data. Zonder Azure Files-mount is dat na elke revisie weg.
+                # Het opslagaccount wordt hergebruikt uit STORAGE_CONNECTION_STRING, zodat
+                # er geen extra geheim bijkomt.
+                STORAGE_ACCOUNT=$(sed -n 's/.*AccountName=\([^;]*\).*/\1/p' <<< "$STORAGE_CONNECTION_STRING")
+                STORAGE_KEY=$(sed -n 's/.*AccountKey=\([^;]*\).*/\1/p' <<< "$STORAGE_CONNECTION_STRING")
+                if [ -z "$STORAGE_ACCOUNT" ] || [ -z "$STORAGE_KEY" ]; then
+                  echo "##vso[task.logissue type=error]Kon AccountName/AccountKey niet uit STORAGE_CONNECTION_STRING lezen."
+                  exit 1
+                fi
+
+                echo "Fileshare '$CHAT_FILE_SHARE' aanmaken indien nodig"
+                az storage share-rm create \
+                  --resource-group "$RESOURCE_GROUP" \
+                  --storage-account "$STORAGE_ACCOUNT" \
+                  --name "$CHAT_FILE_SHARE" \
+                  --quota 16 \
+                  --output none 2>/dev/null || echo "Fileshare bestaat al"
+
+                echo "Share koppelen aan de Container Apps-omgeving als '$CHAT_STORAGE_NAME'"
+                az containerapp env storage set \
+                  --name "$CONTAINER_APP_ENV" \
+                  --resource-group "$RESOURCE_GROUP" \
+                  --storage-name "$CHAT_STORAGE_NAME" \
+                  --azure-file-account-name "$STORAGE_ACCOUNT" \
+                  --azure-file-account-key "$STORAGE_KEY" \
+                  --azure-file-share-name "$CHAT_FILE_SHARE" \
+                  --access-mode ReadWrite \
+                  --output none
+
+                # --- Specificatie samenstellen ------------------------------------------
+                CONTAINER_APP_ENV_ID=$(az containerapp env show \
+                  --name "$CONTAINER_APP_ENV" --resource-group "$RESOURCE_GROUP" \
+                  --query id -o tsv)
+                DEFAULT_DOMAIN=$(az containerapp env show \
+                  --name "$CONTAINER_APP_ENV" --resource-group "$RESOURCE_GROUP" \
+                  --query properties.defaultDomain -o tsv)
+                CHAT_LOCATION=$(az containerapp env show \
+                  --name "$CONTAINER_APP_ENV" --resource-group "$RESOURCE_GROUP" \
+                  --query location -o tsv)
+                # Het standaarddomein is bekend voordat de app bestaat, dus de eigen FQDN
+                # is af te leiden zonder kip-en-ei bij de allereerste deploy.
+                CHAT_FQDN="$CHAT_CONTAINER_APP.$DEFAULT_DOMAIN"
+
+                MCP_FQDN=$(az containerapp show \
+                  --name "$MCP_CONTAINER_APP" \
+                  --resource-group "$RESOURCE_GROUP" \
+                  --query "properties.configuration.ingress.fqdn" -o tsv)
+
+                export ACR_LOGIN_SERVER ACR_USER ACR_PASS CONTAINER_APP_ENV_ID CHAT_LOCATION
+                export CHAT_FQDN MCP_FQDN IMAGE_TAG_SHORT="${IMAGE_TAG:0:8}"
+
+                python3 - <<'RENDER' > /tmp/chat-containerapp.yaml
+                import os, string
+                tpl = string.Template(open('src/Presentation.Chat/containerapp.yaml').read())
+                print(tpl.substitute(os.environ), end='')
+                RENDER
+
+                # --- Toepassen ----------------------------------------------------------
+                # --yaml beschrijft de volledige gewenste toestand, dus env vars, secrets
+                # en de volume mount worden bij elke deploy toegepast -- niet alleen bij
+                # create, zoals bij de vlaggen-variant het geval is.
+                EXISTS=$(az containerapp show \
+                  --name "$CHAT_CONTAINER_APP" \
+                  --resource-group "$RESOURCE_GROUP" \
+                  --query "name" -o tsv 2>/dev/null || true)
+
+                if [ -z "$EXISTS" ]; then
+                  echo "First deployment - creating Chat frontend container app"
+                  az containerapp create \
+                    --name "$CHAT_CONTAINER_APP" \
+                    --resource-group "$RESOURCE_GROUP" \
+                    --yaml /tmp/chat-containerapp.yaml
+                else
+                  echo "Updating existing Chat frontend deployment - image, secrets, env vars and volume"
+                  az containerapp update \
+                    --name "$CHAT_CONTAINER_APP" \
+                    --resource-group "$RESOURCE_GROUP" \
+                    --yaml /tmp/chat-containerapp.yaml
+                fi
+
+                FQDN=$(az containerapp show \
+                  --name "$CHAT_CONTAINER_APP" \
+                  --resource-group "$RESOURCE_GROUP" \
+                  --query "properties.configuration.ingress.fqdn" -o tsv)
+                echo "##[section]Chat frontend ready: https://$FQDN"

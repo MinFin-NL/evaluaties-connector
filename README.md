@@ -6,6 +6,7 @@ Applicatie voor het ontsluiten van rijksbeleidsevaluaties die beschikbaar zijn o
 
 - **McpServer** – MCP API-endpoint voor integratie met AI-assistenten
 - **AdminPortal** – Webinterface voor beheer, monitoring en documentimport
+- **Chat** – Open WebUI-chatfrontend met Rijkshuisstijl-branding voor eindgebruikers
 - **CLI** – Command-line tool voor beheer een development
 
 ## Lokaal draaien
@@ -22,6 +23,7 @@ Start de applicatie met Docker Compose:
 docker compose up -d
 ```
 
+- Chat: http://localhost:8083
 - AdminPortal: http://localhost:8082
 - MCP Server: http://localhost:8081
 
@@ -32,6 +34,7 @@ docker compose up -d
 | Azure AI Search | Document- en evaluatiezoekindex |
 | Azure OpenAI | Embeddings |
 | Azure Document Intelligence | PDF-analyse |
-| Azure Storage | Documentopslag en metadata |
+| Azure Storage | Documentopslag, metadata en de chat-database |
+| AI Foundry | Taalmodel voor de chatfrontend |
 
 Zie `.env.example` voor een overzicht van alle benodigde configuratiewaarden.

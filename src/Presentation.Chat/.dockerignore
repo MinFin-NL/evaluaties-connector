@@ -1,0 +1,5 @@
+# Alleen de branding-assets horen in de build context.
+README.md
+containerapp.yaml
+branding/fonts/NOTICE.md
+branding/fonts/OFL.txt

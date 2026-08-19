@@ -1,0 +1,246 @@
+/* ===========================================================================
+ * Beleidsevaluaties Assistent — Rijkshuisstijl-branding voor Open WebUI
+ * ===========================================================================
+ *
+ * Dit bestand wordt in de image gekopieerd naar /static/custom.css. Open WebUI
+ * linkt dat pad zelf al vanuit src/app.html:
+ *
+ *     <link rel="stylesheet" href="/static/custom.css" crossorigin="use-credentials" />
+ *
+ * Het is dus een officieel overrides-haakje, geen patch. Er wordt nergens in
+ * upstream-broncode gesneden; een upgrade is enkel de tag in de Dockerfile.
+ *
+ * HOE DIT WERKT
+ * -------------
+ * Open WebUI draait op Tailwind v4. De `@theme`-blokken in src/tailwind.css
+ * publiceren de kleurenschaal als echte CSS custom properties op :root, en
+ * elke utility compileert naar `var(--color-…)`. Deze stylesheet laadt ná de
+ * gebundelde CSS, dus het herdefiniëren van die properties hertint de hele
+ * interface zonder dat er ook maar één component-selector nodig is.
+ *
+ * Twee schalen dragen praktisch alles (geteld in de v0.11.0-broncode):
+ *   --color-gray-50 … 950   ~6500 keer gebruikt  -> RHC cool-grey
+ *   --color-blue-400 / 500  ~180 keer gebruikt   -> RHC hemelblauw
+ *
+ * KLEURWAARDEN
+ * ------------
+ * De oklch-waarden komen letterlijk uit @rijkshuisstijl-community/design-tokens
+ * v17.0.0 (figma/figma.tokens.json). Ze zijn niet met de hand gekozen. Ter
+ * controle: hemelblauw.500 is #007BC7 en donkerblauw.500 is #01689B, precies de
+ * officiële Rijksoverheid-hexwaarden.
+ *
+ * Open WebUI schrijft zijn eigen grijzen ook in oklch, dus de schalen zijn
+ * onderling uitwisselbaar zonder conversieverlies.
+ * ========================================================================= */
+
+/* --- Fira Sans ------------------------------------------------------------
+ * Open alternatief voor Rijkshuisstijl Web Sans; zie fonts/NOTICE.md voor de
+ * licentie-onderbouwing. Zelf gehost — er is geen externe font-CDN in beeld.
+ * latin-ext is nodig voor diakrieten in ministerienamen ("Financiën").
+ * ------------------------------------------------------------------------- */
+
+@font-face {
+	font-family: 'Fira Sans';
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url('/static/fonts/fira-sans-latin-400-normal.woff2') format('woff2');
+	unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+		U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+		U+FEFF, U+FFFD;
+}
+@font-face {
+	font-family: 'Fira Sans';
+	font-style: normal;
+	font-weight: 400;
+	font-display: swap;
+	src: url('/static/fonts/fira-sans-latin-ext-400-normal.woff2') format('woff2');
+	unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+		U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+		U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: 'Fira Sans';
+	font-style: italic;
+	font-weight: 400;
+	font-display: swap;
+	src: url('/static/fonts/fira-sans-latin-400-italic.woff2') format('woff2');
+	unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+		U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+		U+FEFF, U+FFFD;
+}
+@font-face {
+	font-family: 'Fira Sans';
+	font-style: italic;
+	font-weight: 400;
+	font-display: swap;
+	src: url('/static/fonts/fira-sans-latin-ext-400-italic.woff2') format('woff2');
+	unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+		U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+		U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: 'Fira Sans';
+	font-style: normal;
+	font-weight: 500;
+	font-display: swap;
+	src: url('/static/fonts/fira-sans-latin-500-normal.woff2') format('woff2');
+	unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+		U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+		U+FEFF, U+FFFD;
+}
+@font-face {
+	font-family: 'Fira Sans';
+	font-style: normal;
+	font-weight: 500;
+	font-display: swap;
+	src: url('/static/fonts/fira-sans-latin-ext-500-normal.woff2') format('woff2');
+	unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+		U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+		U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: 'Fira Sans';
+	font-style: normal;
+	font-weight: 600;
+	font-display: swap;
+	src: url('/static/fonts/fira-sans-latin-600-normal.woff2') format('woff2');
+	unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+		U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+		U+FEFF, U+FFFD;
+}
+@font-face {
+	font-family: 'Fira Sans';
+	font-style: normal;
+	font-weight: 600;
+	font-display: swap;
+	src: url('/static/fonts/fira-sans-latin-ext-600-normal.woff2') format('woff2');
+	unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+		U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+		U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: 'Fira Sans';
+	font-style: normal;
+	font-weight: 700;
+	font-display: swap;
+	src: url('/static/fonts/fira-sans-latin-700-normal.woff2') format('woff2');
+	unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC,
+		U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215,
+		U+FEFF, U+FFFD;
+}
+@font-face {
+	font-family: 'Fira Sans';
+	font-style: normal;
+	font-weight: 700;
+	font-display: swap;
+	src: url('/static/fonts/fira-sans-latin-ext-700-normal.woff2') format('woff2');
+	unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304,
+		U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0,
+		U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+/* --- Kleurtokens ---------------------------------------------------------- */
+
+:root {
+	/* Rijkshuisstijl-bronwaarden, voor gebruik in de regels hieronder. */
+	--rhc-hemelblauw-50: oklch(93.03% 0.02517 236.84);
+	--rhc-hemelblauw-100: oklch(86.064% 0.04976 236.19);
+	--rhc-hemelblauw-200: oklch(79.159% 0.07586 236.92);
+	--rhc-hemelblauw-300: oklch(72.44% 0.09931 237.91);
+	--rhc-hemelblauw-400: oklch(66.267% 0.12087 239.6);
+	--rhc-hemelblauw-500: oklch(56.621% 0.1475 246.59); /* #007BC7 */
+
+	--rhc-donkerblauw-500: oklch(49.37% 0.11351 240.39); /* #01689B */
+	--rhc-donkerblauw-600: oklch(38.54% 0.0857 238.6);
+	--rhc-donkerblauw-700: oklch(35.32% 0.0666 242.1);
+
+	/* Neutralen: RHC cool-grey, gemapt op de 12 stappen die Open WebUI kent.
+	 * 850 en 950 bestaan niet in de RHC-schaal en zijn geïnterpoleerd tussen
+	 * hun buren, zodat de ramp monotoon blijft. */
+	--color-gray-50: oklch(98.415% 0.00341 247.86);
+	--color-gray-100: oklch(96.826% 0.00685 247.9);
+	--color-gray-200: oklch(92.876% 0.01262 255.51);
+	--color-gray-300: oklch(86.898% 0.01985 252.89);
+	--color-gray-400: oklch(71.067% 0.03511 256.79);
+	--color-gray-500: oklch(55.439% 0.04072 257.42);
+	--color-gray-600: oklch(44.553% 0.03745 257.28);
+	--color-gray-700: oklch(37.17% 0.03916 257.29);
+	--color-gray-800: oklch(27.95% 0.03685 260.03);
+	--color-gray-850: oklch(24.36% 0.03834 262.89); /* geïnterpoleerd 800↔900 */
+	--color-gray-900: oklch(20.768% 0.03982 265.75);
+	--color-gray-950: oklch(16% 0.04 266); /* geëxtrapoleerd voorbij 900 */
+
+	/* Accenten: hemelblauw vervangt Tailwind-blauw. */
+	--color-blue-300: var(--rhc-hemelblauw-300);
+	--color-blue-400: var(--rhc-hemelblauw-400);
+	--color-blue-500: var(--rhc-hemelblauw-500);
+	--color-blue-600: var(--rhc-donkerblauw-500);
+	--color-blue-700: var(--rhc-donkerblauw-600);
+
+	/* Open WebUI gebruikt sky-* incidenteel naast blue-*; gelijk trekken zodat
+	 * er geen tweede, afwijkend blauw in de interface opduikt. */
+	--color-sky-400: var(--rhc-hemelblauw-400);
+	--color-sky-500: var(--rhc-hemelblauw-500);
+}
+
+/* --- Typografie ----------------------------------------------------------- */
+
+html,
+body,
+pre,
+button,
+input,
+textarea,
+select {
+	font-family:
+		'Fira Sans', -apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, 'Segoe UI',
+		Roboto, 'Helvetica Neue', Arial, 'Noto Sans', sans-serif, 'Apple Color Emoji',
+		'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+}
+
+/* --- Focus ----------------------------------------------------------------
+ * Rijkshuisstijl schrijft een solide outline van 2px voor met offset, zwart op
+ * licht en wit op donker (tokens rhc.focus.*). Dat is nadrukkelijk een ander
+ * en beter zichtbaar patroon dan de subtiele ring van Open WebUI, en het is
+ * onderdeel van de WCAG 2.2-eis rond zichtbare focus (2.4.11/2.4.13).
+ * ------------------------------------------------------------------------- */
+
+:focus-visible {
+	outline: 2px solid #000000;
+	outline-offset: 2px;
+}
+
+html.dark :focus-visible {
+	outline-color: #ffffff;
+}
+
+/* --- Splash ---------------------------------------------------------------
+ * Het splash-scherm in app.html zet een vaste witte/zwarte achtergrond. De
+ * kroon staat er als transparante PNG overheen, dus alleen de achtergrond
+ * hoeft naar de merkkleur.
+ * ------------------------------------------------------------------------- */
+
+#splash-screen {
+	background-color: #ffffff;
+}
+
+html.dark #splash-screen {
+	background-color: oklch(20.768% 0.03982 265.75);
+}
+
+/* --- Donkere modus --------------------------------------------------------
+ * De RHC cool-grey-schaal hierboven is afgestemd op lichte achtergronden. Eén
+ * ramp moet in Open WebUI beide modi bedienen (donker gebruikt gray-900 als
+ * vlak en gray-100…500 als tekst), en daardoor zakt cool-grey-500 op een
+ * donker vlak naar 3,75:1 — onder de AA-grens voor secundaire tekst.
+ *
+ * De Rijkshuisstijl heeft hier een eigen token voor: de dark-mode cool-grey-500
+ * (zelfde chroma en tint, lichtheid 65% in plaats van 55,4%). Daarmee komt het
+ * op 5,50:1 tegen gray-900 en 5,03:1 tegen gray-850. Dit is dus een échte
+ * merkwaarde, geen met de hand bijgestelde kleur.
+ * ------------------------------------------------------------------------- */
+
+html.dark {
+	--color-gray-500: oklch(65% 0.04072 257.42); /* RHC dark cool-grey-500 */
+}
