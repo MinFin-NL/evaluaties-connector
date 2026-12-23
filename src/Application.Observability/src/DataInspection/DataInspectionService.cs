@@ -76,11 +76,12 @@ public class DataInspectionService
     {
         _logger.LogInformation("Inspecting Blob Storage...");
 
-        var connectionString = _config["Azure:Storage:ConnectionString"]!;
+        var connectionString = _config["Azure:Storage:ConnectionString"];
+        var accountName = _config["Azure:Storage:AccountName"];
         var container = _config["Azure:Storage:PipelineContainer"]!;
         var blobLogger = _loggerFactory.CreateLogger<BlobStorageService>();
         
-        var blobService = new BlobStorageService(connectionString, container, blobLogger);
+        var blobService = new BlobStorageService(connectionString, container, blobLogger, accountName, _credential);
         await blobService.EnsureContainerExistsAsync();
 
         var allFiles = await blobService.ListAsync("");

@@ -1,4 +1,5 @@
 using EvaluatiesConnector.Application.Ingestion.src.Storage;
+using EvaluatiesConnector.Infrastructure.Azure;
 using EvaluatiesConnector.Infrastructure.Azure.Index;
 using EvaluatiesConnector.Infrastructure.Azure.Services;
 using EvaluatiesConnector.Infrastructure.Azure.Storage;
@@ -65,18 +66,18 @@ public class InfrastructureResetService
             CurrentStepNumber = 1;
             _logger.LogInformation("Step 1/4: Cleaning blob storage...");
             
-            var connectionString = _config["Azure:Storage:ConnectionString"]
-                ?? throw new InvalidOperationException("Azure Storage connection string not configured");
+            var connectionString = _config["Azure:Storage:ConnectionString"];
+            var accountName = _config["Azure:Storage:AccountName"];
             var containerName = _config["Azure:Storage:PipelineContainer"]
                 ?? throw new InvalidOperationException("Azure Storage PipelineContainer not configured");
 
             var blobLogger = _loggerFactory.CreateLogger<BlobStorageService>();
-            var blobStorage = new BlobStorageService(connectionString, containerName, blobLogger);
+            var blobStorage = new BlobStorageService(connectionString, containerName, blobLogger, accountName, AzureCredentialFactory.Default);
             await blobStorage.EnsureContainerExistsAsync();
 
             var metadataTableName = _config["Azure:Storage:MetadataTableName"] ?? "Evaluations";
             var tableLogger = _loggerFactory.CreateLogger<EvaluationMetadataTableService>();
-            var tableService = new EvaluationMetadataTableService(connectionString, metadataTableName, tableLogger);
+            var tableService = new EvaluationMetadataTableService(connectionString, metadataTableName, tableLogger, accountName, AzureCredentialFactory.Default);
 
             var storageLogger = _loggerFactory.CreateLogger<EvaluationStorageService>();
             var storageService = new EvaluationStorageService(blobStorage, tableService, storageLogger);
