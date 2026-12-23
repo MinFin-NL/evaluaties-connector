@@ -20,6 +20,19 @@ variables:
     value: ca-evaluatiesconnector-admin
   - name: CONTAINER_APP_ENV
     value: cae-fingpt-inno-d
+  - name: OPENAI_ACCOUNT
+    value: oai-fingpt-inno-d-sdc
+  # Storage is used by the Admin Portal only, with this identity instead of an account key.
+  - name: STORAGE_ACCOUNT
+    value: stazmlinno
+  - name: STORAGE_RESOURCE_GROUP
+    value: rg-azml-inno-d
+  - name: ADMIN_IDENTITY
+    value: id-evaluatiesconnector-admin-inno-d
+  # Images kept per repository; one fewer inactive revision is kept per app, so
+  # that every revision you can roll back to still has its image.
+  - name: KEEP_IMAGES
+    value: 5
 
 stages:
   - stage: Build
@@ -82,11 +95,10 @@ stages:
               RESOURCE_GROUP: $(RESOURCE_GROUP)
               CONTAINER_APP_ENV: $(CONTAINER_APP_ENV)
               MCP_API_KEY: $(MCP_API_KEY)
-              OPENAI_API_KEY: $(OPENAI_API_KEY)
+              OPENAI_ACCOUNT: $(OPENAI_ACCOUNT)
               POSTGRES_CONNECTION_STRING: $(POSTGRES_CONNECTION_STRING)
               DOCUMENT_INTELLIGENCE_API_KEY: $(DOCUMENT_INTELLIGENCE_API_KEY)
               TEXT_ANALYTICS_API_KEY: $(TEXT_ANALYTICS_API_KEY)
-              STORAGE_CONNECTION_STRING: $(STORAGE_CONNECTION_STRING)
             inputs:
               azureSubscription: $(AZURE_SERVICE_CONNECTION)
               scriptType: bash
@@ -97,13 +109,20 @@ stages:
                 ACR_USER=$(az acr credential show --name "$ACR_NAME" --query username -o tsv)
                 ACR_PASS=$(az acr credential show --name "$ACR_NAME" --query "passwords[0].value" -o tsv)
 
+                # Read the key from the resource itself: a wrong copy in the variable group took
+                # production down on 2026-08-18. Stop before any secret is overwritten if it fails.
+                OPENAI_API_KEY=$(az cognitiveservices account keys list --name "$OPENAI_ACCOUNT" --resource-group "$RESOURCE_GROUP" --query key1 -o tsv)
+                if [ -z "$OPENAI_API_KEY" ]; then
+                  echo "##[error]Could not read the key of $OPENAI_ACCOUNT; nothing was deployed for this app"
+                  exit 1
+                fi
+
                 SECRETS=(
                   "mcp-api-key=$MCP_API_KEY"
                   "openai-api-key=$OPENAI_API_KEY"
                   "postgres-connection-string=$POSTGRES_CONNECTION_STRING"
                   "document-intelligence-api-key=$DOCUMENT_INTELLIGENCE_API_KEY"
                   "text-analytics-api-key=$TEXT_ANALYTICS_API_KEY"
-                  "storage-connection-string=$STORAGE_CONNECTION_STRING"
                 )
 
                 ENV_VARS=(
@@ -118,14 +137,12 @@ stages:
                   "Azure__DocumentIntelligence__ApiKey=secretref:document-intelligence-api-key"
                   "Azure__TextAnalytics__Endpoint=https://lang-azml-inno-d.cognitiveservices.azure.com/"
                   "Azure__TextAnalytics__ApiKey=secretref:text-analytics-api-key"
-                  "Azure__Storage__ConnectionString=secretref:storage-connection-string"
-                  "Azure__Storage__MetadataTableName=Evaluations"
-                  "Azure__Storage__PipelineContainer=rijksfinancien-beleidsevaluaties-data"
-                  "Scheduler__Enabled=true"
-                  "Scheduler__Cron=0 2 * * 1,3"
-                  "Scheduler__Force=false"
-                  "Scheduler__Parallelism=3"
+                  "Scheduler__Enabled=false"
                 )
+
+                # Peak over 90 days (measured 2026-12-23): 0.10 cores, 103 MB. Max 1 because MCP
+                # sessions live in memory and there is no session affinity between replicas.
+                SIZING=(--cpu 0.25 --memory 0.5Gi --min-replicas 0 --max-replicas 1)
 
                 EXISTS=$(az containerapp show \
                   --name "$MCP_CONTAINER_APP" \
@@ -145,8 +162,7 @@ stages:
                     --ingress external \
                     --target-port 8080 \
                     --transport http \
-                    --cpu 0.5 --memory 1.0Gi \
-                    --min-replicas 1 --max-replicas 2 \
+                    "${SIZING[@]}" \
                     --env-vars "${ENV_VARS[@]}" \
                     --secrets "${SECRETS[@]}"
                 else
@@ -158,11 +174,19 @@ stages:
                     --name "$MCP_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
                     --secrets "${SECRETS[@]}"
+                  # --set-env-vars merges, so the old connection string has to be removed explicitly.
+                  REMOVE=()
+                  if [ -n "$(az containerapp show --name "$MCP_CONTAINER_APP" --resource-group "$RESOURCE_GROUP" \
+                    --query "properties.template.containers[0].env[?name=='Azure__Storage__ConnectionString'].name" -o tsv)" ]; then
+                    REMOVE=(--remove-env-vars Azure__Storage__ConnectionString)
+                  fi
                   az containerapp update \
                     --name "$MCP_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
                     --image "$ACR_LOGIN_SERVER/$MCP_IMAGE:$IMAGE_TAG" \
-                    --set-env-vars "${ENV_VARS[@]}"
+                    "${SIZING[@]}" \
+                    --set-env-vars "${ENV_VARS[@]}" \
+                    "${REMOVE[@]}"
                 fi
 
                 FQDN=$(az containerapp show \
@@ -172,6 +196,40 @@ stages:
                 echo "##[section]MCP endpoint ready: https://$FQDN/mcp"
 
           - task: AzureCLI@2
+            displayName: Give the Admin Portal access to storage
+            env:
+              RESOURCE_GROUP: $(RESOURCE_GROUP)
+              ADMIN_IDENTITY: $(ADMIN_IDENTITY)
+              STORAGE_ACCOUNT: $(STORAGE_ACCOUNT)
+              STORAGE_RESOURCE_GROUP: $(STORAGE_RESOURCE_GROUP)
+            inputs:
+              azureSubscription: $(AZURE_SERVICE_CONNECTION)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                FOUND=$(az identity list --resource-group "$RESOURCE_GROUP" --query "[?name=='$ADMIN_IDENTITY'].name" -o tsv)
+                if [ -z "$FOUND" ]; then
+                  az identity create --name "$ADMIN_IDENTITY" --resource-group "$RESOURCE_GROUP" --output none
+                fi
+                PRINCIPAL_ID=$(az identity show --name "$ADMIN_IDENTITY" --resource-group "$RESOURCE_GROUP" --query principalId -o tsv)
+                STORAGE_ID=$(az storage account show --name "$STORAGE_ACCOUNT" --resource-group "$STORAGE_RESOURCE_GROUP" --query id -o tsv)
+
+                ADDED=false
+                for role in "Storage Blob Data Contributor" "Storage Table Data Contributor"; do
+                  FOUND=$(az role assignment list --scope "$STORAGE_ID" --role "$role" --query "[?principalId=='$PRINCIPAL_ID'].id" -o tsv)
+                  if [ -z "$FOUND" ]; then
+                    az role assignment create --assignee-object-id "$PRINCIPAL_ID" --assignee-principal-type ServicePrincipal \
+                      --role "$role" --scope "$STORAGE_ID" --output none
+                    ADDED=true
+                  fi
+                done
+                if [ "$ADDED" = true ]; then
+                  echo "Waiting 120 s for the new roles to take effect"
+                  sleep 120
+                fi
+
+          - task: AzureCLI@2
             displayName: Deploy ca-evaluatiesconnector-admin (Admin Portal)
             env:
               IMAGE_TAG: $(Build.SourceVersion)
@@ -179,11 +237,12 @@ stages:
               ADMIN_CONTAINER_APP: $(ADMIN_CONTAINER_APP)
               RESOURCE_GROUP: $(RESOURCE_GROUP)
               CONTAINER_APP_ENV: $(CONTAINER_APP_ENV)
-              OPENAI_API_KEY: $(OPENAI_API_KEY)
+              OPENAI_ACCOUNT: $(OPENAI_ACCOUNT)
+              STORAGE_ACCOUNT: $(STORAGE_ACCOUNT)
+              ADMIN_IDENTITY: $(ADMIN_IDENTITY)
               POSTGRES_CONNECTION_STRING: $(POSTGRES_CONNECTION_STRING)
               DOCUMENT_INTELLIGENCE_API_KEY: $(DOCUMENT_INTELLIGENCE_API_KEY)
               TEXT_ANALYTICS_API_KEY: $(TEXT_ANALYTICS_API_KEY)
-              STORAGE_CONNECTION_STRING: $(STORAGE_CONNECTION_STRING)
             inputs:
               azureSubscription: $(AZURE_SERVICE_CONNECTION)
               scriptType: bash
@@ -193,6 +252,21 @@ stages:
                 ACR_NAME="${ACR_LOGIN_SERVER%%.*}"
                 ACR_USER=$(az acr credential show --name "$ACR_NAME" --query username -o tsv)
                 ACR_PASS=$(az acr credential show --name "$ACR_NAME" --query "passwords[0].value" -o tsv)
+
+                # Read the key from the resource itself: a wrong copy in the variable group took
+                # production down on 2026-08-18. Stop before any secret is overwritten if it fails.
+                OPENAI_API_KEY=$(az cognitiveservices account keys list --name "$OPENAI_ACCOUNT" --resource-group "$RESOURCE_GROUP" --query key1 -o tsv)
+                if [ -z "$OPENAI_API_KEY" ]; then
+                  echo "##[error]Could not read the key of $OPENAI_ACCOUNT; nothing was deployed for this app"
+                  exit 1
+                fi
+
+                IDENTITY_ID=$(az identity show --name "$ADMIN_IDENTITY" --resource-group "$RESOURCE_GROUP" --query id -o tsv)
+                IDENTITY_CLIENT_ID=$(az identity show --name "$ADMIN_IDENTITY" --resource-group "$RESOURCE_GROUP" --query clientId -o tsv)
+                if [ -z "$IDENTITY_ID" ] || [ -z "$IDENTITY_CLIENT_ID" ]; then
+                  echo "##[error]Could not read identity $ADMIN_IDENTITY; nothing was deployed for this app"
+                  exit 1
+                fi
 
                 MCP_FQDN=$(az containerapp show \
                   --name ca-evaluatiesconnector \
@@ -204,7 +278,6 @@ stages:
                   "postgres-connection-string=$POSTGRES_CONNECTION_STRING"
                   "document-intelligence-api-key=$DOCUMENT_INTELLIGENCE_API_KEY"
                   "text-analytics-api-key=$TEXT_ANALYTICS_API_KEY"
-                  "storage-connection-string=$STORAGE_CONNECTION_STRING"
                 )
 
                 # Authentication__Portal__{Enabled,Username,Password} and the portal-password
@@ -220,11 +293,22 @@ stages:
                   "Azure__DocumentIntelligence__ApiKey=secretref:document-intelligence-api-key"
                   "Azure__TextAnalytics__Endpoint=https://lang-azml-inno-d.cognitiveservices.azure.com/"
                   "Azure__TextAnalytics__ApiKey=secretref:text-analytics-api-key"
-                  "Azure__Storage__ConnectionString=secretref:storage-connection-string"
+                  # No connection string: the app then signs in with the identity in AZURE_CLIENT_ID.
+                  "AZURE_CLIENT_ID=$IDENTITY_CLIENT_ID"
+                  "Azure__Storage__AccountName=$STORAGE_ACCOUNT"
                   "Azure__Storage__MetadataTableName=Evaluations"
                   "Azure__Storage__PipelineContainer=rijksfinancien-beleidsevaluaties-data"
-                  "Scheduler__Enabled=false"
+                  # Ingestion runs here (Mon and Wed 02:00 UTC); the MCP server has no scheduler.
+                  "Scheduler__Enabled=true"
+                  "Scheduler__Cron=0 2 * * 1,3"
+                  "Scheduler__Force=false"
+                  "Scheduler__Parallelism=3"
                 )
+
+                # Idle peak is 0.10 cores / 95 MB, but ingestion runs inside this app and no run
+                # was measured, so it keeps 0.5 / 1.0Gi. Min 1 because the scheduler can't fire while
+                # the app is scaled to zero; max 1 because a second replica would run it twice.
+                SIZING=(--cpu 0.5 --memory 1.0Gi --min-replicas 1 --max-replicas 1)
 
                 EXISTS=$(az containerapp show \
                   --name "$ADMIN_CONTAINER_APP" \
@@ -241,24 +325,37 @@ stages:
                     --registry-server "$ACR_LOGIN_SERVER" \
                     --registry-username "$ACR_USER" \
                     --registry-password "$ACR_PASS" \
+                    --user-assigned "$IDENTITY_ID" \
                     --ingress external \
                     --target-port 8080 \
                     --transport http \
-                    --cpu 0.5 --memory 1.0Gi \
-                    --min-replicas 1 --max-replicas 1 \
+                    "${SIZING[@]}" \
                     --env-vars "${ENV_VARS[@]}" \
                     --secrets "${SECRETS[@]}"
                 else
                   echo "Updating existing Admin Portal deployment"
+                  az containerapp identity assign \
+                    --name "$ADMIN_CONTAINER_APP" \
+                    --resource-group "$RESOURCE_GROUP" \
+                    --user-assigned "$IDENTITY_ID" \
+                    --output none || exit 1
                   az containerapp secret set \
                     --name "$ADMIN_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
                     --secrets "${SECRETS[@]}"
+                  # --set-env-vars merges, so the old connection string has to be removed explicitly.
+                  REMOVE=()
+                  if [ -n "$(az containerapp show --name "$ADMIN_CONTAINER_APP" --resource-group "$RESOURCE_GROUP" \
+                    --query "properties.template.containers[0].env[?name=='Azure__Storage__ConnectionString'].name" -o tsv)" ]; then
+                    REMOVE=(--remove-env-vars Azure__Storage__ConnectionString)
+                  fi
                   az containerapp update \
                     --name "$ADMIN_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
                     --image "$ACR_LOGIN_SERVER/$ADMIN_IMAGE:$IMAGE_TAG" \
-                    --set-env-vars "${ENV_VARS[@]}"
+                    "${SIZING[@]}" \
+                    --set-env-vars "${ENV_VARS[@]}" \
+                    "${REMOVE[@]}"
                 fi
 
                 FQDN=$(az containerapp show \
@@ -266,3 +363,90 @@ stages:
                   --resource-group "$RESOURCE_GROUP" \
                   --query "properties.configuration.ingress.fqdn" -o tsv)
                 echo "##[section]Admin Portal ready: https://$FQDN"
+
+          - task: AzureCLI@2
+            displayName: Clean up old images and revisions
+            # Housekeeping only: a failure here must not fail a good deploy.
+            continueOnError: true
+            env:
+              IMAGE_TAG: $(Build.SourceVersion)
+              MCP_IMAGE: $(MCP_IMAGE)
+              ADMIN_IMAGE: $(ADMIN_IMAGE)
+              MCP_CONTAINER_APP: $(MCP_CONTAINER_APP)
+              ADMIN_CONTAINER_APP: $(ADMIN_CONTAINER_APP)
+              RESOURCE_GROUP: $(RESOURCE_GROUP)
+              KEEP_IMAGES: $(KEEP_IMAGES)
+            inputs:
+              azureSubscription: $(AZURE_SERVICE_CONNECTION)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                # Stop on any error, so a failed lookup never leads to a delete.
+                set -euo pipefail
+
+                ACR_LOGIN_SERVER=$(az acr list --resource-group "$RESOURCE_GROUP" --query "[0].loginServer" -o tsv)
+                ACR_NAME="${ACR_LOGIN_SERVER%%.*}"
+                KEEP_REVISIONS=$((KEEP_IMAGES - 1))
+
+                cleanup() {
+                  local app="$1" repo="$2"
+                  local active inactive manifests app_id limit image digest type tags tag keep
+                  local kept=0 has_index=false
+                  local -A protected=([latest]=1 ["$IMAGE_TAG"]=1)
+
+                  # Images of active revisions and of the inactive revisions that will remain.
+                  active=$(az containerapp revision list --name "$app" --resource-group "$RESOURCE_GROUP" --all \
+                    --query "[?properties.active].properties.template.containers[0].image" -o tsv)
+                  inactive=$(az containerapp revision list --name "$app" --resource-group "$RESOURCE_GROUP" --all \
+                    --query "reverse(sort_by([?!properties.active], &properties.createdTime))[:$KEEP_REVISIONS].properties.template.containers[0].image" -o tsv)
+                  if [ -z "$active" ]; then
+                    echo "No active revision found for $app; skipping cleanup"
+                    return 1
+                  fi
+                  for image in $active $inactive; do
+                    protected["${image##*:}"]=1
+                  done
+
+                  # Newest first. Delete by digest: one image can carry several tags.
+                  manifests=$(az acr manifest list-metadata --registry "$ACR_NAME" --name "$repo" --orderby time_desc \
+                    --query "[].[digest, mediaType, join(',', tags || \`[]\`)]" -o tsv)
+                  # Untagged manifests can be parts of a multi-platform image; leave them then.
+                  if grep -qE 'manifest\.list|image\.index' <<< "$manifests"; then has_index=true; fi
+
+                  while IFS=$'\t' read -r digest type tags; do
+                    if [ -z "$tags" ]; then
+                      # Untagged OCI manifests are Defender scan reports and signatures attached to
+                      # an image; ACR removes them with that image. Only remove replaced images.
+                      if [ "$has_index" = true ] || [ "$type" != "application/vnd.docker.distribution.manifest.v2+json" ]; then
+                        continue
+                      fi
+                    else
+                      keep=false
+                      if [ "$kept" -lt "$KEEP_IMAGES" ]; then keep=true; fi
+                      for tag in ${tags//,/ }; do
+                        if [ -n "${protected[$tag]:-}" ]; then keep=true; fi
+                      done
+                      if [ "$keep" = true ]; then
+                        kept=$((kept + 1))
+                        echo "Keeping $repo ($tags)"
+                        continue
+                      fi
+                    fi
+                    echo "Deleting $repo@$digest (${tags:-untagged})"
+                    az acr repository delete --name "$ACR_NAME" --image "$repo@$digest" --yes --output none
+                  done <<< "$manifests"
+
+                  # Azure removes the oldest inactive revisions above this limit by itself. The CLI
+                  # has no option for it, hence the PATCH (a merge: other settings stay as they are).
+                  read -r app_id limit <<< "$(az containerapp show --name "$app" --resource-group "$RESOURCE_GROUP" \
+                    --query "[id, to_string(properties.configuration.maxInactiveRevisions)] | join(' ', @)" -o tsv)"
+                  if [ "$limit" != "$KEEP_REVISIONS" ]; then
+                    echo "Limiting $app to $KEEP_REVISIONS inactive revisions (was $limit)"
+                    az rest --method patch --output none \
+                      --url "https://management.azure.com$app_id?api-version=2024-03-01" \
+                      --body "{\"properties\":{\"configuration\":{\"maxInactiveRevisions\":$KEEP_REVISIONS}}}"
+                  fi
+                }
+
+                cleanup "$MCP_CONTAINER_APP" "$MCP_IMAGE"
+                cleanup "$ADMIN_CONTAINER_APP" "$ADMIN_IMAGE"

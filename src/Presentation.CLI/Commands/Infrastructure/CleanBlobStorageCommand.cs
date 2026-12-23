@@ -1,4 +1,5 @@
 using System.CommandLine;
+using EvaluatiesConnector.Infrastructure.Azure;
 using EvaluatiesConnector.Infrastructure.Azure.AI;
 using EvaluatiesConnector.Infrastructure.Azure.Storage;
 using EvaluatiesConnector.Infrastructure.Azure.Services;
@@ -25,8 +26,10 @@ public static class CleanBlobStorageCommand
         {
             try
             {
-                var connectionString = config["Azure:Storage:ConnectionString"] 
-                    ?? throw new InvalidOperationException("Azure Storage connection string not configured");
+                var connectionString = config["Azure:Storage:ConnectionString"];
+                var accountName = config["Azure:Storage:AccountName"];
+                if (string.IsNullOrWhiteSpace(connectionString) && string.IsNullOrWhiteSpace(accountName))
+                    throw new InvalidOperationException("Azure Storage not configured: set Azure:Storage:ConnectionString or Azure:Storage:AccountName");
                 var containerName = config["Azure:Storage:PipelineContainer"] 
                     ?? throw new InvalidOperationException("Azure Storage PipelineContainer not configured");
 
@@ -44,14 +47,14 @@ public static class CleanBlobStorageCommand
                 }
 
                 var blobLogger = loggerFactory.CreateLogger<BlobStorageService>();
-                var blobStorage = new BlobStorageService(connectionString, containerName, blobLogger);
+                var blobStorage = new BlobStorageService(connectionString, containerName, blobLogger, accountName, AzureCredentialFactory.Default);
                 await blobStorage.EnsureContainerExistsAsync();
                 
                 // Table service for metadata storage
                 var tableConnectionString = config.GetConnectionString("AzureWebJobsStorage");
                 var metadataTableName = config["Azure:Storage:MetadataTableName"] ?? "Evaluations";
                 var tableLogger = loggerFactory.CreateLogger<EvaluationMetadataTableService>();
-                var tableService = new EvaluationMetadataTableService(tableConnectionString, metadataTableName, tableLogger);
+                var tableService = new EvaluationMetadataTableService(tableConnectionString, metadataTableName, tableLogger, accountName, AzureCredentialFactory.Default);
                 
                 var serviceLogger = loggerFactory.CreateLogger<EvaluationStorageService>();
                 var storageService = new EvaluationStorageService(blobStorage, tableService, serviceLogger);
