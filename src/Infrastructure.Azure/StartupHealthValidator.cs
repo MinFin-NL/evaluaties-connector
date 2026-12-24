@@ -110,19 +110,17 @@ public class StartupHealthValidator
     {
         try
         {
-            var endpoint = _configuration["Azure:Search:Endpoint"] 
+            _ = _configuration["Azure:Search:Endpoint"]
                 ?? throw new InvalidOperationException("Search endpoint not configured");
-            var apiKey = _configuration["Azure:Search:ApiKey"];
             var documentsIndexName = _configuration["Azure:Search:DocumentsIndexName"] 
                 ?? throw new InvalidOperationException("Documents index name not configured");
             var evaluatiesIndexName = _configuration["Azure:Search:EvaluatiesIndexName"] 
                 ?? throw new InvalidOperationException("Evaluaties index name not configured");
 
-            SearchIndexClient client;
-            if (!string.IsNullOrWhiteSpace(apiKey))
-                client = new SearchIndexClient(new Uri(endpoint), new AzureKeyCredential(apiKey));
-            else
-                client = new SearchIndexClient(new Uri(endpoint), _credential);
+            // Count documents instead of reading the index definition: the MCP server's identity
+            // only has Search Index Data Reader, which doesn't cover definitions.
+            var documentsClient = SearchIndexService.CreateSearchClient(_configuration, documentsIndexName, _credential);
+            var evaluatiesClient = SearchIndexService.CreateSearchClient(_configuration, evaluatiesIndexName, _credential);
 
             var indexManagement = new IndexManagementService(_configuration, 
                 _loggerFactory.CreateLogger<IndexManagementService>(), _loggerFactory, _credential);
@@ -130,8 +128,8 @@ public class StartupHealthValidator
             // Check documents index - create if missing
             try
             {
-                var documentsIndex = await client.GetIndexAsync(documentsIndexName, cancellationToken);
-                _logger.LogInformation("✓ Documents Index: Exists ({FieldCount} fields)", documentsIndex.Value.Fields.Count);
+                var documentCount = await documentsClient.GetDocumentCountAsync(cancellationToken);
+                _logger.LogInformation("✓ Documents Index: Exists ({DocumentCount} documents)", documentCount.Value);
             }
             catch (RequestFailedException ex) when (ex.Status == 404)
             {
@@ -143,8 +141,8 @@ public class StartupHealthValidator
             // Check evaluaties index - create if missing
             try
             {
-                var evaluatiesIndex = await client.GetIndexAsync(evaluatiesIndexName, cancellationToken);
-                _logger.LogInformation("✓ Evaluaties Index: Exists ({FieldCount} fields)", evaluatiesIndex.Value.Fields.Count);
+                var evaluatieCount = await evaluatiesClient.GetDocumentCountAsync(cancellationToken);
+                _logger.LogInformation("✓ Evaluaties Index: Exists ({DocumentCount} documents)", evaluatieCount.Value);
             }
             catch (RequestFailedException ex) when (ex.Status == 404)
             {

@@ -38,20 +38,18 @@ public class EvaluationSyncService
 
         // Initialize Azure Search clients
         var searchEndpoint = config["Azure:Search:Endpoint"];
-        var searchApiKey = config["Azure:Search:ApiKey"];
         var documentsIndexName = config["Azure:Search:DocumentsIndexName"];
         var evaluatiesIndexName = config["Azure:Search:EvaluatiesIndexName"];
 
-        if (string.IsNullOrEmpty(searchEndpoint) || string.IsNullOrEmpty(searchApiKey) ||
+        if (string.IsNullOrEmpty(searchEndpoint) ||
             string.IsNullOrEmpty(documentsIndexName) || string.IsNullOrEmpty(evaluatiesIndexName))
         {
             throw new InvalidOperationException(
-                "Azure Search not configured. Please set Azure:Search:Endpoint, ApiKey, DocumentsIndexName, and EvaluatiesIndexName");
+                "Azure Search not configured. Please set Azure:Search:Endpoint, DocumentsIndexName, and EvaluatiesIndexName");
         }
 
-        var credential = new AzureKeyCredential(searchApiKey);
-        _documentsClient = new SearchClient(new Uri(searchEndpoint), documentsIndexName, credential);
-        _evaluatiesClient = new SearchClient(new Uri(searchEndpoint), evaluatiesIndexName, credential);
+        _documentsClient = SearchIndexService.CreateSearchClient(config, documentsIndexName);
+        _evaluatiesClient = SearchIndexService.CreateSearchClient(config, evaluatiesIndexName);
     }
 
     /// <summary>

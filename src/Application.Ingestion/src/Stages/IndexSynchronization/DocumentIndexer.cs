@@ -44,13 +44,11 @@ public class DocumentIndexingService
 
         // Get Azure Search configuration
         var searchEndpoint = _config["Azure:Search:Endpoint"];
-        var searchApiKey = _config["Azure:Search:ApiKey"];
         var indexName = _config["Azure:Search:DocumentsIndexName"];
 
-        if (string.IsNullOrEmpty(searchEndpoint) || string.IsNullOrEmpty(searchApiKey) ||
-            string.IsNullOrEmpty(indexName))
+        if (string.IsNullOrEmpty(searchEndpoint) || string.IsNullOrEmpty(indexName))
             throw new InvalidOperationException(
-                "Azure Search not configured. Please set Azure:Search:Endpoint, Azure:Search:ApiKey, and Azure:Search:DocumentsIndexName in appsettings.json");
+                "Azure Search not configured. Please set Azure:Search:Endpoint and Azure:Search:DocumentsIndexName in appsettings.json");
 
         var searchLogger = new LoggerFactory().CreateLogger<SearchIndexService>();
         var searchService = new SearchIndexService(_config, indexName, searchLogger);

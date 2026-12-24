@@ -47,13 +47,11 @@ public class EvaluationIndexingService
 
         // Get Azure Search configuration
         var searchEndpoint = _config["Azure:Search:Endpoint"];
-        var searchApiKey = _config["Azure:Search:ApiKey"];
         var indexName = _config["Azure:Search:EvaluatiesIndexName"];
 
-        if (string.IsNullOrEmpty(searchEndpoint) || string.IsNullOrEmpty(searchApiKey) ||
-            string.IsNullOrEmpty(indexName))
+        if (string.IsNullOrEmpty(searchEndpoint) || string.IsNullOrEmpty(indexName))
             throw new InvalidOperationException(
-                "Azure Search not configured. Please set Azure:Search:Endpoint, Azure:Search:ApiKey, and Azure:Search:EvaluatiesIndexName in appsettings.json");
+                "Azure Search not configured. Please set Azure:Search:Endpoint and Azure:Search:EvaluatiesIndexName in appsettings.json");
 
         // Get all evaluation IDs from Table Storage
         _logger.LogInformation("Loading evaluation IDs from Table Storage...");
@@ -129,8 +127,7 @@ public class EvaluationIndexingService
         {
             _logger.LogInformation("Uploading {Count} documents to index", documentsToIndex.Count);
 
-            var searchClient =
-                new SearchClient(new Uri(searchEndpoint), indexName, new AzureKeyCredential(searchApiKey));
+            var searchClient = SearchIndexService.CreateSearchClient(_config, indexName);
             var uploadResult = await searchClient.UploadDocumentsAsync(documentsToIndex, cancellationToken: ct);
 
             uploadedCount = uploadResult.Value.Results.Count(r => r.Succeeded);

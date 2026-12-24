@@ -22,13 +22,20 @@ variables:
     value: cae-fingpt-inno-d
   - name: OPENAI_ACCOUNT
     value: oai-fingpt-inno-d-sdc
-  # Storage is used by the Admin Portal only, with this identity instead of an account key.
+  # The apps sign in to storage and search with these identities instead of keys.
+  # Storage is used by the Admin Portal only.
   - name: STORAGE_ACCOUNT
     value: stazmlinno
   - name: STORAGE_RESOURCE_GROUP
     value: rg-azml-inno-d
   - name: ADMIN_IDENTITY
     value: id-evaluatiesconnector-admin-inno-d
+  - name: MCP_IDENTITY
+    value: id-evaluatiesconnector-mcp-inno-d
+  - name: SEARCH_SERVICE
+    value: src-azml-inno-swc
+  - name: SEARCH_RESOURCE_GROUP
+    value: rg-azml-inno-d
 
 stages:
   - stage: Build
@@ -83,6 +90,55 @@ stages:
         displayName: Deploy MCP server and Admin Portal
         steps:
           - task: AzureCLI@2
+            displayName: Give the apps access to storage and search
+            env:
+              RESOURCE_GROUP: $(RESOURCE_GROUP)
+              MCP_IDENTITY: $(MCP_IDENTITY)
+              ADMIN_IDENTITY: $(ADMIN_IDENTITY)
+              STORAGE_ACCOUNT: $(STORAGE_ACCOUNT)
+              STORAGE_RESOURCE_GROUP: $(STORAGE_RESOURCE_GROUP)
+              SEARCH_SERVICE: $(SEARCH_SERVICE)
+              SEARCH_RESOURCE_GROUP: $(SEARCH_RESOURCE_GROUP)
+            inputs:
+              azureSubscription: $(AZURE_SERVICE_CONNECTION)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+                for identity in "$MCP_IDENTITY" "$ADMIN_IDENTITY"; do
+                  FOUND=$(az identity list --resource-group "$RESOURCE_GROUP" --query "[?name=='$identity'].name" -o tsv)
+                  if [ -z "$FOUND" ]; then
+                    az identity create --name "$identity" --resource-group "$RESOURCE_GROUP" --output none
+                  fi
+                done
+                MCP_PRINCIPAL_ID=$(az identity show --name "$MCP_IDENTITY" --resource-group "$RESOURCE_GROUP" --query principalId -o tsv)
+                ADMIN_PRINCIPAL_ID=$(az identity show --name "$ADMIN_IDENTITY" --resource-group "$RESOURCE_GROUP" --query principalId -o tsv)
+                STORAGE_ID=$(az storage account show --name "$STORAGE_ACCOUNT" --resource-group "$STORAGE_RESOURCE_GROUP" --query id -o tsv)
+                SEARCH_ID=$(az resource show --name "$SEARCH_SERVICE" --resource-group "$SEARCH_RESOURCE_GROUP" \
+                  --resource-type Microsoft.Search/searchServices --query id -o tsv)
+
+                ADDED=false
+                ensure_role() { # principal id, role, scope
+                  local found
+                  found=$(az role assignment list --scope "$3" --role "$2" --query "[?principalId=='$1'].id" -o tsv)
+                  if [ -z "$found" ]; then
+                    az role assignment create --assignee-object-id "$1" --assignee-principal-type ServicePrincipal \
+                      --role "$2" --scope "$3" --output none
+                    ADDED=true
+                  fi
+                }
+                # The MCP server only searches. The portal also fills the indexes and can recreate them.
+                ensure_role "$MCP_PRINCIPAL_ID" "Search Index Data Reader" "$SEARCH_ID"
+                ensure_role "$ADMIN_PRINCIPAL_ID" "Search Index Data Contributor" "$SEARCH_ID"
+                ensure_role "$ADMIN_PRINCIPAL_ID" "Search Service Contributor" "$SEARCH_ID"
+                ensure_role "$ADMIN_PRINCIPAL_ID" "Storage Blob Data Contributor" "$STORAGE_ID"
+                ensure_role "$ADMIN_PRINCIPAL_ID" "Storage Table Data Contributor" "$STORAGE_ID"
+                if [ "$ADDED" = true ]; then
+                  echo "Waiting 120 s for the new roles to take effect"
+                  sleep 120
+                fi
+
+          - task: AzureCLI@2
             displayName: Deploy ca-evaluatiesconnector (MCP)
             env:
               IMAGE_TAG: $(Build.SourceVersion)
@@ -92,7 +148,7 @@ stages:
               CONTAINER_APP_ENV: $(CONTAINER_APP_ENV)
               MCP_API_KEY: $(MCP_API_KEY)
               OPENAI_ACCOUNT: $(OPENAI_ACCOUNT)
-              SEARCH_API_KEY: $(SEARCH_API_KEY)
+              MCP_IDENTITY: $(MCP_IDENTITY)
               DOCUMENT_INTELLIGENCE_API_KEY: $(DOCUMENT_INTELLIGENCE_API_KEY)
               TEXT_ANALYTICS_API_KEY: $(TEXT_ANALYTICS_API_KEY)
             inputs:
@@ -113,7 +169,16 @@ stages:
                   exit 1
                 fi
 
+                IDENTITY_ID=$(az identity show --name "$MCP_IDENTITY" --resource-group "$RESOURCE_GROUP" --query id -o tsv)
+                IDENTITY_CLIENT_ID=$(az identity show --name "$MCP_IDENTITY" --resource-group "$RESOURCE_GROUP" --query clientId -o tsv)
+                if [ -z "$IDENTITY_ID" ] || [ -z "$IDENTITY_CLIENT_ID" ]; then
+                  echo "##[error]Could not read identity $MCP_IDENTITY; nothing was deployed for this app"
+                  exit 1
+                fi
+
                 ENV_VARS=(
+                  # No search key: the app then signs in with the identity in AZURE_CLIENT_ID.
+                  "AZURE_CLIENT_ID=$IDENTITY_CLIENT_ID"
                   "Authentication__Mcp__Enabled=true"
                   "Authentication__Mcp__ApiKey=secretref:mcp-api-key"
                   "ASPNETCORE_ENVIRONMENT=Development"
@@ -123,7 +188,6 @@ stages:
                   "Azure__Search__Endpoint=https://src-azml-inno-swc.search.windows.net"
                   "Azure__Search__EvaluatiesIndexName=beleidsevaluaties-evaluaties-v1"
                   "Azure__Search__DocumentsIndexName=beleidsevaluaties-documents-v1"
-                  "Azure__Search__ApiKey=secretref:search-api-key"
                   "Azure__DocumentIntelligence__Endpoint=https://di-fingpt-inno-d-002.cognitiveservices.azure.com/"
                   "Azure__DocumentIntelligence__ApiKey=secretref:document-intelligence-api-key"
                   "Azure__TextAnalytics__Endpoint=https://lang-azml-inno-d.cognitiveservices.azure.com/"
@@ -137,7 +201,6 @@ stages:
                 SECRETS=(
                   "mcp-api-key=$MCP_API_KEY"
                   "openai-api-key=$OPENAI_API_KEY"
-                  "search-api-key=$SEARCH_API_KEY"
                   "document-intelligence-api-key=$DOCUMENT_INTELLIGENCE_API_KEY"
                   "text-analytics-api-key=$TEXT_ANALYTICS_API_KEY"
                 )
@@ -157,6 +220,7 @@ stages:
                     --registry-server "$ACR_LOGIN_SERVER" \
                     --registry-username "$ACR_USER" \
                     --registry-password "$ACR_PASS" \
+                    --user-assigned "$IDENTITY_ID" \
                     --ingress external \
                     --target-port 8080 \
                     --transport http \
@@ -166,15 +230,21 @@ stages:
                     --secrets "${SECRETS[@]}"
                 else
                   echo "Updating existing deployment — image, secrets and env vars"
+                  az containerapp identity assign \
+                    --name "$MCP_CONTAINER_APP" \
+                    --resource-group "$RESOURCE_GROUP" \
+                    --user-assigned "$IDENTITY_ID" \
+                    --output none || exit 1
                   az containerapp secret set \
                     --name "$MCP_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
                     --secrets "${SECRETS[@]}"
-                  # --set-env-vars merges, so the old connection string has to be removed explicitly.
+                  # --set-env-vars merges, so the old keys have to be removed explicitly.
+                  OLD=$(az containerapp show --name "$MCP_CONTAINER_APP" --resource-group "$RESOURCE_GROUP" \
+                    --query "properties.template.containers[0].env[?name=='Azure__Storage__ConnectionString' || name=='Azure__Search__ApiKey'].name" -o tsv) || exit 1
                   REMOVE=()
-                  if [ -n "$(az containerapp show --name "$MCP_CONTAINER_APP" --resource-group "$RESOURCE_GROUP" \
-                    --query "properties.template.containers[0].env[?name=='Azure__Storage__ConnectionString'].name" -o tsv)" ]; then
-                    REMOVE=(--remove-env-vars Azure__Storage__ConnectionString)
+                  if [ -n "$OLD" ]; then
+                    REMOVE=(--remove-env-vars $OLD)
                   fi
                   az containerapp update \
                     --name "$MCP_CONTAINER_APP" \
@@ -191,40 +261,6 @@ stages:
                 echo "##[section]MCP endpoint ready: https://$FQDN/mcp"
 
           - task: AzureCLI@2
-            displayName: Give the Admin Portal access to storage
-            env:
-              RESOURCE_GROUP: $(RESOURCE_GROUP)
-              ADMIN_IDENTITY: $(ADMIN_IDENTITY)
-              STORAGE_ACCOUNT: $(STORAGE_ACCOUNT)
-              STORAGE_RESOURCE_GROUP: $(STORAGE_RESOURCE_GROUP)
-            inputs:
-              azureSubscription: $(AZURE_SERVICE_CONNECTION)
-              scriptType: bash
-              scriptLocation: inlineScript
-              inlineScript: |
-                set -euo pipefail
-                FOUND=$(az identity list --resource-group "$RESOURCE_GROUP" --query "[?name=='$ADMIN_IDENTITY'].name" -o tsv)
-                if [ -z "$FOUND" ]; then
-                  az identity create --name "$ADMIN_IDENTITY" --resource-group "$RESOURCE_GROUP" --output none
-                fi
-                PRINCIPAL_ID=$(az identity show --name "$ADMIN_IDENTITY" --resource-group "$RESOURCE_GROUP" --query principalId -o tsv)
-                STORAGE_ID=$(az storage account show --name "$STORAGE_ACCOUNT" --resource-group "$STORAGE_RESOURCE_GROUP" --query id -o tsv)
-
-                ADDED=false
-                for role in "Storage Blob Data Contributor" "Storage Table Data Contributor"; do
-                  FOUND=$(az role assignment list --scope "$STORAGE_ID" --role "$role" --query "[?principalId=='$PRINCIPAL_ID'].id" -o tsv)
-                  if [ -z "$FOUND" ]; then
-                    az role assignment create --assignee-object-id "$PRINCIPAL_ID" --assignee-principal-type ServicePrincipal \
-                      --role "$role" --scope "$STORAGE_ID" --output none
-                    ADDED=true
-                  fi
-                done
-                if [ "$ADDED" = true ]; then
-                  echo "Waiting 120 s for the new roles to take effect"
-                  sleep 120
-                fi
-
-          - task: AzureCLI@2
             displayName: Deploy ca-evaluatiesconnector-admin (Admin Portal)
             env:
               IMAGE_TAG: $(Build.SourceVersion)
@@ -235,7 +271,6 @@ stages:
               OPENAI_ACCOUNT: $(OPENAI_ACCOUNT)
               STORAGE_ACCOUNT: $(STORAGE_ACCOUNT)
               ADMIN_IDENTITY: $(ADMIN_IDENTITY)
-              SEARCH_API_KEY: $(SEARCH_API_KEY)
               DOCUMENT_INTELLIGENCE_API_KEY: $(DOCUMENT_INTELLIGENCE_API_KEY)
               TEXT_ANALYTICS_API_KEY: $(TEXT_ANALYTICS_API_KEY)
               PORTAL_USERNAME: $(PORTAL_USERNAME)
@@ -279,12 +314,11 @@ stages:
                   "Azure__Search__Endpoint=https://src-azml-inno-swc.search.windows.net"
                   "Azure__Search__EvaluatiesIndexName=beleidsevaluaties-evaluaties-v1"
                   "Azure__Search__DocumentsIndexName=beleidsevaluaties-documents-v1"
-                  "Azure__Search__ApiKey=secretref:search-api-key"
                   "Azure__DocumentIntelligence__Endpoint=https://di-fingpt-inno-d-002.cognitiveservices.azure.com/"
                   "Azure__DocumentIntelligence__ApiKey=secretref:document-intelligence-api-key"
                   "Azure__TextAnalytics__Endpoint=https://lang-azml-inno-d.cognitiveservices.azure.com/"
                   "Azure__TextAnalytics__ApiKey=secretref:text-analytics-api-key"
-                  # No connection string: the app then signs in with the identity in AZURE_CLIENT_ID.
+                  # No search key or connection string: the app then signs in with the identity in AZURE_CLIENT_ID.
                   "AZURE_CLIENT_ID=$IDENTITY_CLIENT_ID"
                   "Azure__Storage__AccountName=$STORAGE_ACCOUNT"
                   "Azure__Storage__MetadataTableName=Evaluations"
@@ -297,7 +331,6 @@ stages:
 
                 SECRETS=(
                   "openai-api-key=$OPENAI_API_KEY"
-                  "search-api-key=$SEARCH_API_KEY"
                   "document-intelligence-api-key=$DOCUMENT_INTELLIGENCE_API_KEY"
                   "text-analytics-api-key=$TEXT_ANALYTICS_API_KEY"
                   "portal-password=$PORTAL_PASSWORD"
@@ -337,11 +370,12 @@ stages:
                     --name "$ADMIN_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
                     --secrets "${SECRETS[@]}"
-                  # --set-env-vars merges, so the old connection string has to be removed explicitly.
+                  # --set-env-vars merges, so the old keys have to be removed explicitly.
+                  OLD=$(az containerapp show --name "$ADMIN_CONTAINER_APP" --resource-group "$RESOURCE_GROUP" \
+                    --query "properties.template.containers[0].env[?name=='Azure__Storage__ConnectionString' || name=='Azure__Search__ApiKey'].name" -o tsv) || exit 1
                   REMOVE=()
-                  if [ -n "$(az containerapp show --name "$ADMIN_CONTAINER_APP" --resource-group "$RESOURCE_GROUP" \
-                    --query "properties.template.containers[0].env[?name=='Azure__Storage__ConnectionString'].name" -o tsv)" ]; then
-                    REMOVE=(--remove-env-vars Azure__Storage__ConnectionString)
+                  if [ -n "$OLD" ]; then
+                    REMOVE=(--remove-env-vars $OLD)
                   fi
                   az containerapp update \
                     --name "$ADMIN_CONTAINER_APP" \

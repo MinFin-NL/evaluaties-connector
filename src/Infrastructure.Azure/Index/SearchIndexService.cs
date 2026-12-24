@@ -26,6 +26,19 @@ public class SearchIndexService
         return ValidationResult.Success();
     }
 
+    /// <summary>
+    /// Creates a SearchClient: with the API key when configured, otherwise with the Azure identity.
+    /// </summary>
+    public static SearchClient CreateSearchClient(IConfiguration config, string indexName, TokenCredential? credential = null)
+    {
+        var endpoint = new Uri(config["Azure:Search:Endpoint"]!);
+        var apiKey = config["Azure:Search:ApiKey"];
+
+        return string.IsNullOrWhiteSpace(apiKey)
+            ? new SearchClient(endpoint, indexName, credential ?? AzureCredentialFactory.Default)
+            : new SearchClient(endpoint, indexName, new AzureKeyCredential(apiKey));
+    }
+
     private readonly SearchIndexClient _indexClient;
     private readonly string _indexName;
     private readonly ILogger<SearchIndexService> _logger;
@@ -49,14 +62,11 @@ public class SearchIndexService
             _indexClient = new SearchIndexClient(_searchEndpoint, keyCredential);
             _searchClient = new SearchClient(_searchEndpoint, _indexName, keyCredential);
         }
-        else if (credential != null)
-        {
-            _indexClient = new SearchIndexClient(_searchEndpoint, credential);
-            _searchClient = new SearchClient(_searchEndpoint, _indexName, credential);
-        }
         else
         {
-            throw new InvalidOperationException("Either Azure:Search:ApiKey must be configured or a TokenCredential must be provided.");
+            credential ??= AzureCredentialFactory.Default;
+            _indexClient = new SearchIndexClient(_searchEndpoint, credential);
+            _searchClient = new SearchClient(_searchEndpoint, _indexName, credential);
         }
 
         _httpClient = new HttpClient();
