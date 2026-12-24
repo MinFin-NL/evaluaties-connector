@@ -205,6 +205,18 @@ stages:
                   "text-analytics-api-key=$TEXT_ANALYTICS_API_KEY"
                 )
 
+                # Azure refuses a change while another one is still running on the app: try again, then fail the step.
+                retry() {
+                  local i
+                  for i in 1 2 3 4 5; do
+                    "$@" && return 0
+                    echo "Attempt $i of 5 failed"
+                    [ "$i" = 5 ] || sleep 30
+                  done
+                  echo "##[error]Deployment failed: $1 $2 $3 $4"
+                  return 1
+                }
+
                 EXISTS=$(az containerapp show \
                   --name "$MCP_CONTAINER_APP" \
                   --resource-group "$RESOURCE_GROUP" \
@@ -230,15 +242,15 @@ stages:
                     --secrets "${SECRETS[@]}"
                 else
                   echo "Updating existing deployment — image, secrets and env vars"
-                  az containerapp identity assign \
+                  retry az containerapp identity assign \
                     --name "$MCP_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
                     --user-assigned "$IDENTITY_ID" \
                     --output none || exit 1
-                  az containerapp secret set \
+                  retry az containerapp secret set \
                     --name "$MCP_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
-                    --secrets "${SECRETS[@]}"
+                    --secrets "${SECRETS[@]}" || exit 1
                   # --set-env-vars merges, so the old keys have to be removed explicitly.
                   OLD=$(az containerapp show --name "$MCP_CONTAINER_APP" --resource-group "$RESOURCE_GROUP" \
                     --query "properties.template.containers[0].env[?name=='Azure__Storage__ConnectionString' || name=='Azure__Search__ApiKey'].name" -o tsv) || exit 1
@@ -246,12 +258,12 @@ stages:
                   if [ -n "$OLD" ]; then
                     REMOVE=(--remove-env-vars $OLD)
                   fi
-                  az containerapp update \
+                  retry az containerapp update \
                     --name "$MCP_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
                     --image "$ACR_LOGIN_SERVER/$MCP_IMAGE:$IMAGE_TAG" \
                     --set-env-vars "${ENV_VARS[@]}" \
-                    "${REMOVE[@]}"
+                    "${REMOVE[@]}" || exit 1
                 fi
 
                 FQDN=$(az containerapp show \
@@ -336,6 +348,18 @@ stages:
                   "portal-password=$PORTAL_PASSWORD"
                 )
 
+                # Azure refuses a change while another one is still running on the app: try again, then fail the step.
+                retry() {
+                  local i
+                  for i in 1 2 3 4 5; do
+                    "$@" && return 0
+                    echo "Attempt $i of 5 failed"
+                    [ "$i" = 5 ] || sleep 30
+                  done
+                  echo "##[error]Deployment failed: $1 $2 $3 $4"
+                  return 1
+                }
+
                 EXISTS=$(az containerapp show \
                   --name "$ADMIN_CONTAINER_APP" \
                   --resource-group "$RESOURCE_GROUP" \
@@ -361,15 +385,15 @@ stages:
                     --secrets "${SECRETS[@]}"
                 else
                   echo "Updating existing Admin Portal deployment — image, secrets and env vars"
-                  az containerapp identity assign \
+                  retry az containerapp identity assign \
                     --name "$ADMIN_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
                     --user-assigned "$IDENTITY_ID" \
                     --output none || exit 1
-                  az containerapp secret set \
+                  retry az containerapp secret set \
                     --name "$ADMIN_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
-                    --secrets "${SECRETS[@]}"
+                    --secrets "${SECRETS[@]}" || exit 1
                   # --set-env-vars merges, so the old keys have to be removed explicitly.
                   OLD=$(az containerapp show --name "$ADMIN_CONTAINER_APP" --resource-group "$RESOURCE_GROUP" \
                     --query "properties.template.containers[0].env[?name=='Azure__Storage__ConnectionString' || name=='Azure__Search__ApiKey'].name" -o tsv) || exit 1
@@ -377,12 +401,12 @@ stages:
                   if [ -n "$OLD" ]; then
                     REMOVE=(--remove-env-vars $OLD)
                   fi
-                  az containerapp update \
+                  retry az containerapp update \
                     --name "$ADMIN_CONTAINER_APP" \
                     --resource-group "$RESOURCE_GROUP" \
                     --image "$ACR_LOGIN_SERVER/$ADMIN_IMAGE:$IMAGE_TAG" \
                     --set-env-vars "${ENV_VARS[@]}" \
-                    "${REMOVE[@]}"
+                    "${REMOVE[@]}" || exit 1
                 fi
 
                 FQDN=$(az containerapp show \
